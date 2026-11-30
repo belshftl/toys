@@ -4,6 +4,7 @@
 //! Decoder.
 
 use crate::model::{DecodeResult, Decoded, Illegal, Imm, Instr, Len, Reg, Shamt5, Shamt6};
+use crate::util::FitIntoU8;
 
 // ----------------------------------------------------------------------------
 // extractor functions
@@ -12,10 +13,7 @@ fn rd(word: u32) -> Reg {
 }
 
 fn funct3(word: u32) -> u8 {
-    let Ok(value) = u8::try_from((word >> 12) & 0b0000_0111) else {
-        unreachable!()
-    };
-    value
+    ((word >> 12) & 0b0000_0111).fit_into_u8()
 }
 
 fn rs1(word: u32) -> Reg {
@@ -27,17 +25,11 @@ fn rs2(word: u32) -> Reg {
 }
 
 fn funct6(word: u32) -> u8 {
-    let Ok(value) = u8::try_from(word >> 26) else {
-        unreachable!()
-    };
-    value
+    (word >> 26).fit_into_u8()
 }
 
 fn funct7(word: u32) -> u8 {
-    let Ok(value) = u8::try_from(word >> 25) else {
-        unreachable!()
-    };
-    value
+    (word >> 25).fit_into_u8()
 }
 
 fn imm_i(word: u32) -> Imm {
@@ -83,6 +75,15 @@ fn shamt5(word: u32) -> Shamt5 {
     Shamt5::masked(word >> 20)
 }
 
+fn fm_pred_succ(word: u32) -> (u8, u8, u8) {
+    let packed = word >> 20;
+    (
+        ((packed & 0xf00) >> 8).fit_into_u8(),
+        ((packed & 0xf0) >> 4).fit_into_u8(),
+        (packed & 0xf).fit_into_u8(),
+    )
+}
+
 // ----------------------------------------------------------------------------
 // particular opcodes
 fn decode_load(word: u32) -> Result<Instr, Illegal> {
@@ -103,9 +104,9 @@ fn decode_load(word: u32) -> Result<Instr, Illegal> {
 }
 
 fn decode_misc_mem(word: u32) -> Result<Instr, Illegal> {
-    let imm = imm_i(word);
+    let (fm, pred, succ) = fm_pred_succ(word);
     match funct3(word) {
-        0b000 => Ok(Instr::Fence { imm }),
+        0b000 => Ok(Instr::Fence { fm, pred, succ }),
         0b001..=0b111 => Err(word.into()),
         _ => unreachable!(),
     }
@@ -331,10 +332,6 @@ fn decode_system(word: u32) -> Result<Instr, Illegal> {
 // ----------------------------------------------------------------------------
 // unified decode function
 pub fn decode(word: u32) -> DecodeResult {
-    if word == 0 || word == u32::MAX {
-        return Err(word.into());
-    }
-
     if word & 0b11 != 0b11 {
         return Err(word.into());
     }
@@ -392,33 +389,90 @@ mod tests {
     fn ok(word: u32, instr: Instr) {
         assert_eq!(
             decode(word),
-            Ok(Decoded { len: Len::Four, instr, raw: word }),
+            Ok(Decoded {
+                len: Len::Four,
+                instr,
+                raw: word
+            }),
             "word {word:#010x}",
         );
     }
 
     #[track_caller]
     fn illegal(word: u32) {
-        assert_eq!(decode(word), Err(Illegal { raw: word }), "word {word:#010x}");
+        assert_eq!(
+            decode(word),
+            Err(Illegal { raw: word }),
+            "word {word:#010x}"
+        );
     }
 
     #[test]
     fn load() {
         let (rd, rs1) = (x(10), x(11));
         // lb x10, 0(x11)
-        ok(0x0005_8503, Instr::Lb { rd, rs1, imm: imm(0) });
+        ok(
+            0x0005_8503,
+            Instr::Lb {
+                rd,
+                rs1,
+                imm: imm(0),
+            },
+        );
         // lh x10, -4(x11)
-        ok(0xffc5_9503, Instr::Lh { rd, rs1, imm: imm(-4) });
+        ok(
+            0xffc5_9503,
+            Instr::Lh {
+                rd,
+                rs1,
+                imm: imm(-4),
+            },
+        );
         // lw x10, 2047(x11)
-        ok(0x7ff5_a503, Instr::Lw { rd, rs1, imm: imm(2047) });
+        ok(
+            0x7ff5_a503,
+            Instr::Lw {
+                rd,
+                rs1,
+                imm: imm(2047),
+            },
+        );
         // ld x1, 8(x2)
-        ok(0x0081_3083, Instr::Ld { rd: x(1), rs1: x(2), imm: imm(8) });
+        ok(
+            0x0081_3083,
+            Instr::Ld {
+                rd: x(1),
+                rs1: x(2),
+                imm: imm(8),
+            },
+        );
         // lbu x10, -2048(x11)
-        ok(0x8005_c503, Instr::Lbu { rd, rs1, imm: imm(-2048) });
+        ok(
+            0x8005_c503,
+            Instr::Lbu {
+                rd,
+                rs1,
+                imm: imm(-2048),
+            },
+        );
         // lhu x10, 0(x11)
-        ok(0x0005_d503, Instr::Lhu { rd, rs1, imm: imm(0) });
+        ok(
+            0x0005_d503,
+            Instr::Lhu {
+                rd,
+                rs1,
+                imm: imm(0),
+            },
+        );
         // lwu x10, 4(x11)
-        ok(0x0045_e503, Instr::Lwu { rd, rs1, imm: imm(4) });
+        ok(
+            0x0045_e503,
+            Instr::Lwu {
+                rd,
+                rs1,
+                imm: imm(4),
+            },
+        );
         // funct3=111
         illegal(0x0005_f503);
     }
@@ -426,13 +480,41 @@ mod tests {
     #[test]
     fn misc_mem() {
         // fence iorw, iorw
-        ok(0x0ff0_000f, Instr::Fence { imm: imm(0x0ff) });
-        // fence.tso (fm = 0b1000 gets sign extended to i32)
-        ok(0x8330_000f, Instr::Fence { imm: imm(0x833 - 0x1000) });
+        ok(
+            0x0ff0_000f,
+            Instr::Fence {
+                fm: 0b0000,
+                pred: 0b1111,
+                succ: 0b1111,
+            },
+        );
+        // fence.tso
+        ok(
+            0x8330_000f,
+            Instr::Fence {
+                fm: 0b1000,
+                pred: 0b0011,
+                succ: 0b0011,
+            },
+        );
         // pause
-        ok(0x0100_000f, Instr::Fence { imm: imm(0x010) });
+        ok(
+            0x0100_000f,
+            Instr::Fence {
+                fm: 0b0000,
+                pred: 0b0001,
+                succ: 0b0000,
+            },
+        );
         // fence iorw, iorw with rd = x1, rs1 = x1
-        ok(0x0ff0_808f, Instr::Fence { imm: imm(0x0ff) });
+        ok(
+            0x0ff0_808f,
+            Instr::Fence {
+                fm: 0b0000,
+                pred: 0b1111,
+                succ: 0b1111,
+            },
+        );
         // fence.i (zifencei is unsupported)
         illegal(0x0000_100f);
     }
@@ -441,31 +523,115 @@ mod tests {
     fn op_imm() {
         let (rd, rs1) = (x(10), x(11));
         // addi x0, x0, 0
-        ok(0x0000_0013, Instr::Addi { rd: x(0), rs1: x(0), imm: imm(0) });
+        ok(
+            0x0000_0013,
+            Instr::Addi {
+                rd: x(0),
+                rs1: x(0),
+                imm: imm(0),
+            },
+        );
         // addi x2, x2, -16
-        ok(0xff01_0113, Instr::Addi { rd: x(2), rs1: x(2), imm: imm(-16) });
+        ok(
+            0xff01_0113,
+            Instr::Addi {
+                rd: x(2),
+                rs1: x(2),
+                imm: imm(-16),
+            },
+        );
         // slti x10, x11, 2047
-        ok(0x7ff5_a513, Instr::Slti { rd, rs1, imm: imm(2047) });
+        ok(
+            0x7ff5_a513,
+            Instr::Slti {
+                rd,
+                rs1,
+                imm: imm(2047),
+            },
+        );
         // sltiu x10, x11, -2048
-        ok(0x8005_b513, Instr::Sltiu { rd, rs1, imm: imm(-2048) });
+        ok(
+            0x8005_b513,
+            Instr::Sltiu {
+                rd,
+                rs1,
+                imm: imm(-2048),
+            },
+        );
         // xori x10, x11, -1
-        ok(0xfff5_c513, Instr::Xori { rd, rs1, imm: imm(-1) });
+        ok(
+            0xfff5_c513,
+            Instr::Xori {
+                rd,
+                rs1,
+                imm: imm(-1),
+            },
+        );
         // ori x10, x11, 0xff
-        ok(0x0ff5_e513, Instr::Ori { rd, rs1, imm: imm(0xff) });
+        ok(
+            0x0ff5_e513,
+            Instr::Ori {
+                rd,
+                rs1,
+                imm: imm(0xff),
+            },
+        );
         // andi x10, x11, 0xff
-        ok(0x0ff5_f513, Instr::Andi { rd, rs1, imm: imm(0xff) });
+        ok(
+            0x0ff5_f513,
+            Instr::Andi {
+                rd,
+                rs1,
+                imm: imm(0xff),
+            },
+        );
 
         // slli x10, x11, 0
-        ok(0x0005_9513, Instr::Slli { rd, rs1, shamt: sh6(0) });
+        ok(
+            0x0005_9513,
+            Instr::Slli {
+                rd,
+                rs1,
+                shamt: sh6(0),
+            },
+        );
         // slli x10, x11, 63
-        ok(0x03f5_9513, Instr::Slli { rd, rs1, shamt: sh6(63) });
+        ok(
+            0x03f5_9513,
+            Instr::Slli {
+                rd,
+                rs1,
+                shamt: sh6(63),
+            },
+        );
         // srli x10, x11, 32
-        ok(0x0205_d513, Instr::Srli { rd, rs1, shamt: sh6(32) });
+        ok(
+            0x0205_d513,
+            Instr::Srli {
+                rd,
+                rs1,
+                shamt: sh6(32),
+            },
+        );
         // srai x10, x11, 1
-        ok(0x4015_d513, Instr::Srai { rd, rs1, shamt: sh6(1) });
+        ok(
+            0x4015_d513,
+            Instr::Srai {
+                rd,
+                rs1,
+                shamt: sh6(1),
+            },
+        );
         // srai x10, x11, 63
-        ok(0x43f5_d513, Instr::Srai { rd, rs1, shamt: sh6(63) });
-        // slli with imm[11:6] = 0b010000, which is only valid for srli
+        ok(
+            0x43f5_d513,
+            Instr::Srai {
+                rd,
+                rs1,
+                shamt: sh6(63),
+            },
+        );
+        // slli with imm[11:6] = 0b010000, which is only valid to turn srli into srai
         illegal(0x4005_9513);
         // slli, srli, srai with imm[6] set
         illegal(0x0405_9513);
@@ -476,32 +642,104 @@ mod tests {
     #[test]
     fn auipc() {
         // auipc x1, 0
-        ok(0x0000_0097, Instr::Auipc { rd: x(1), imm: imm(0) });
+        ok(
+            0x0000_0097,
+            Instr::Auipc {
+                rd: x(1),
+                imm: imm(0),
+            },
+        );
         // auipc x2, 1
-        ok(0x0000_1117, Instr::Auipc { rd: x(2), imm: imm(0x1000) });
+        ok(
+            0x0000_1117,
+            Instr::Auipc {
+                rd: x(2),
+                imm: imm(0x1000),
+            },
+        );
         // auipc x10, 0x12345
-        ok(0x1234_5517, Instr::Auipc { rd: x(10), imm: imm(0x1234_5000) });
+        ok(
+            0x1234_5517,
+            Instr::Auipc {
+                rd: x(10),
+                imm: imm(0x1234_5000),
+            },
+        );
         // auipc x31, 0xfffff
-        ok(0xffff_ff97, Instr::Auipc { rd: x(31), imm: imm(-0x1000) });
+        ok(
+            0xffff_ff97,
+            Instr::Auipc {
+                rd: x(31),
+                imm: imm(-0x1000),
+            },
+        );
         // auipc x5, 0x80000
-        ok(0x8000_0297, Instr::Auipc { rd: x(5), imm: imm(i32::MIN) });
+        ok(
+            0x8000_0297,
+            Instr::Auipc {
+                rd: x(5),
+                imm: imm(i32::MIN),
+            },
+        );
     }
 
     #[test]
     fn op_imm_32() {
         let (rd, rs1) = (x(10), x(11));
         // addiw x10, x11, -1
-        ok(0xfff5_851b, Instr::Addiw { rd, rs1, imm: imm(-1) });
+        ok(
+            0xfff5_851b,
+            Instr::Addiw {
+                rd,
+                rs1,
+                imm: imm(-1),
+            },
+        );
         // addiw x10, x11, 0
-        ok(0x0005_851b, Instr::Addiw { rd, rs1, imm: imm(0) });
+        ok(
+            0x0005_851b,
+            Instr::Addiw {
+                rd,
+                rs1,
+                imm: imm(0),
+            },
+        );
         // slliw x10, x11, 31
-        ok(0x01f5_951b, Instr::Slliw { rd, rs1, shamt: sh5(31) });
+        ok(
+            0x01f5_951b,
+            Instr::Slliw {
+                rd,
+                rs1,
+                shamt: sh5(31),
+            },
+        );
         // srliw x10, x11, 31
-        ok(0x01f5_d51b, Instr::Srliw { rd, rs1, shamt: sh5(31) });
+        ok(
+            0x01f5_d51b,
+            Instr::Srliw {
+                rd,
+                rs1,
+                shamt: sh5(31),
+            },
+        );
         // sraiw x10, x11, 0
-        ok(0x4005_d51b, Instr::Sraiw { rd, rs1, shamt: sh5(0) });
+        ok(
+            0x4005_d51b,
+            Instr::Sraiw {
+                rd,
+                rs1,
+                shamt: sh5(0),
+            },
+        );
         // sraiw x10, x11, 31
-        ok(0x41f5_d51b, Instr::Sraiw { rd, rs1, shamt: sh5(31) });
+        ok(
+            0x41f5_d51b,
+            Instr::Sraiw {
+                rd,
+                rs1,
+                shamt: sh5(31),
+            },
+        );
         // slliw, srliw, sraiw with imm[5] set
         illegal(0x0205_951b);
         illegal(0x0205_d51b);
@@ -514,19 +752,68 @@ mod tests {
     fn store() {
         let (rs1, rs2) = (x(11), x(10));
         // sb x10, 0(x11)
-        ok(0x00a5_8023, Instr::Sb { rs1, rs2, imm: imm(0) });
+        ok(
+            0x00a5_8023,
+            Instr::Sb {
+                rs1,
+                rs2,
+                imm: imm(0),
+            },
+        );
         // sh x10, 2(x11)
-        ok(0x00a5_9123, Instr::Sh { rs1, rs2, imm: imm(2) });
+        ok(
+            0x00a5_9123,
+            Instr::Sh {
+                rs1,
+                rs2,
+                imm: imm(2),
+            },
+        );
         // sw x10, -4(x11)
-        ok(0xfea5_ae23, Instr::Sw { rs1, rs2, imm: imm(-4) });
+        ok(
+            0xfea5_ae23,
+            Instr::Sw {
+                rs1,
+                rs2,
+                imm: imm(-4),
+            },
+        );
         // sd x1, 8(x2)
-        ok(0x0011_3423, Instr::Sd { rs1: x(2), rs2: x(1), imm: imm(8) });
+        ok(
+            0x0011_3423,
+            Instr::Sd {
+                rs1: x(2),
+                rs2: x(1),
+                imm: imm(8),
+            },
+        );
         // sd x10, 2047(x11)
-        ok(0x7ea5_bfa3, Instr::Sd { rs1, rs2, imm: imm(2047) });
+        ok(
+            0x7ea5_bfa3,
+            Instr::Sd {
+                rs1,
+                rs2,
+                imm: imm(2047),
+            },
+        );
         // sw x10, -2048(x11)
-        ok(0x80a5_a023, Instr::Sw { rs1, rs2, imm: imm(-2048) });
+        ok(
+            0x80a5_a023,
+            Instr::Sw {
+                rs1,
+                rs2,
+                imm: imm(-2048),
+            },
+        );
         // sb x10, 683(x11)
-        ok(0x2aa5_85a3, Instr::Sb { rs1, rs2, imm: imm(683) });
+        ok(
+            0x2aa5_85a3,
+            Instr::Sb {
+                rs1,
+                rs2,
+                imm: imm(683),
+            },
+        );
         // funct3=100
         illegal(0x00a5_c023);
     }
@@ -534,9 +821,23 @@ mod tests {
     #[test]
     fn op() {
         // add x1, x2, x3
-        ok(0x0031_00b3, Instr::Add { rd: x(1), rs1: x(2), rs2: x(3) });
+        ok(
+            0x0031_00b3,
+            Instr::Add {
+                rd: x(1),
+                rs1: x(2),
+                rs2: x(3),
+            },
+        );
         // add x31, x31, x31
-        ok(0x01ff_8fb3, Instr::Add { rd: x(31), rs1: x(31), rs2: x(31) });
+        ok(
+            0x01ff_8fb3,
+            Instr::Add {
+                rd: x(31),
+                rs1: x(31),
+                rs2: x(31),
+            },
+        );
 
         // <op> x10, x11, x12
         let (rd, rs1, rs2) = (x(10), x(11), x(12));
@@ -568,15 +869,45 @@ mod tests {
     #[test]
     fn lui() {
         // lui x1, 0
-        ok(0x0000_00b7, Instr::Lui { rd: x(1), imm: imm(0) });
+        ok(
+            0x0000_00b7,
+            Instr::Lui {
+                rd: x(1),
+                imm: imm(0),
+            },
+        );
         // lui x2, 1
-        ok(0x0000_1137, Instr::Lui { rd: x(2), imm: imm(0x1000) });
+        ok(
+            0x0000_1137,
+            Instr::Lui {
+                rd: x(2),
+                imm: imm(0x1000),
+            },
+        );
         // lui x10, 0x12345
-        ok(0x1234_5537, Instr::Lui { rd: x(10), imm: imm(0x1234_5000) });
+        ok(
+            0x1234_5537,
+            Instr::Lui {
+                rd: x(10),
+                imm: imm(0x1234_5000),
+            },
+        );
         // lui x31, 0xfffff
-        ok(0xffff_ffb7, Instr::Lui { rd: x(31), imm: imm(-0x1000) });
+        ok(
+            0xffff_ffb7,
+            Instr::Lui {
+                rd: x(31),
+                imm: imm(-0x1000),
+            },
+        );
         // lui x5, 0x80000
-        ok(0x8000_02b7, Instr::Lui { rd: x(5), imm: imm(i32::MIN) });
+        ok(
+            0x8000_02b7,
+            Instr::Lui {
+                rd: x(5),
+                imm: imm(i32::MIN),
+            },
+        );
     }
 
     #[test]
@@ -610,19 +941,68 @@ mod tests {
     fn branch() {
         let (rs1, rs2) = (x(10), x(11));
         // beq x10, x11, 8
-        ok(0x00b5_0463, Instr::Beq { rs1, rs2, imm: imm(8) });
+        ok(
+            0x00b5_0463,
+            Instr::Beq {
+                rs1,
+                rs2,
+                imm: imm(8),
+            },
+        );
         // bne x10, x0, -4
-        ok(0xfe05_1ee3, Instr::Bne { rs1, rs2: x(0), imm: imm(-4) });
+        ok(
+            0xfe05_1ee3,
+            Instr::Bne {
+                rs1,
+                rs2: x(0),
+                imm: imm(-4),
+            },
+        );
         // blt x10, x11, 2048
-        ok(0x00b5_40e3, Instr::Blt { rs1, rs2, imm: imm(2048) });
+        ok(
+            0x00b5_40e3,
+            Instr::Blt {
+                rs1,
+                rs2,
+                imm: imm(2048),
+            },
+        );
         // bge x10, x11, 4094 (max)
-        ok(0x7eb5_5fe3, Instr::Bge { rs1, rs2, imm: imm(4094) });
+        ok(
+            0x7eb5_5fe3,
+            Instr::Bge {
+                rs1,
+                rs2,
+                imm: imm(4094),
+            },
+        );
         // bltu x10, x11, -4096 (min)
-        ok(0x80b5_6063, Instr::Bltu { rs1, rs2, imm: imm(-4096) });
+        ok(
+            0x80b5_6063,
+            Instr::Bltu {
+                rs1,
+                rs2,
+                imm: imm(-4096),
+            },
+        );
         // bgeu x10, x11, 16
-        ok(0x00b5_7863, Instr::Bgeu { rs1, rs2, imm: imm(16) });
+        ok(
+            0x00b5_7863,
+            Instr::Bgeu {
+                rs1,
+                rs2,
+                imm: imm(16),
+            },
+        );
         // beq x10, x11, -2732
-        ok(0xd4b5_0a63, Instr::Beq { rs1, rs2, imm: imm(-2732) });
+        ok(
+            0xd4b5_0a63,
+            Instr::Beq {
+                rs1,
+                rs2,
+                imm: imm(-2732),
+            },
+        );
         // funct3=010
         illegal(0x00b5_2063);
         // funct3=011
@@ -632,9 +1012,23 @@ mod tests {
     #[test]
     fn jalr() {
         // jalr x0, 0(x1)
-        ok(0x0000_8067, Instr::Jalr { rd: x(0), rs1: x(1), imm: imm(0) });
+        ok(
+            0x0000_8067,
+            Instr::Jalr {
+                rd: x(0),
+                rs1: x(1),
+                imm: imm(0),
+            },
+        );
         // jalr x1, -1(x5)
-        ok(0xfff2_80e7, Instr::Jalr { rd: x(1), rs1: x(5), imm: imm(-1) });
+        ok(
+            0xfff2_80e7,
+            Instr::Jalr {
+                rd: x(1),
+                rs1: x(5),
+                imm: imm(-1),
+            },
+        );
         // funct3=001
         illegal(0x0000_9067);
     }
@@ -642,17 +1036,53 @@ mod tests {
     #[test]
     fn jal() {
         // jal x0, 0
-        ok(0x0000_006f, Instr::Jal { rd: x(0), imm: imm(0) });
+        ok(
+            0x0000_006f,
+            Instr::Jal {
+                rd: x(0),
+                imm: imm(0),
+            },
+        );
         // jal x1, 2048
-        ok(0x0010_00ef, Instr::Jal { rd: x(1), imm: imm(2048) });
+        ok(
+            0x0010_00ef,
+            Instr::Jal {
+                rd: x(1),
+                imm: imm(2048),
+            },
+        );
         // jal x0, -4
-        ok(0xffdf_f06f, Instr::Jal { rd: x(0), imm: imm(-4) });
+        ok(
+            0xffdf_f06f,
+            Instr::Jal {
+                rd: x(0),
+                imm: imm(-4),
+            },
+        );
         // jal x0, 0xffffe (max)
-        ok(0x7fff_f06f, Instr::Jal { rd: x(0), imm: imm(0x000f_fffe) });
+        ok(
+            0x7fff_f06f,
+            Instr::Jal {
+                rd: x(0),
+                imm: imm(0x000f_fffe),
+            },
+        );
         // jal x0, -0x100000 (min)
-        ok(0x8000_006f, Instr::Jal { rd: x(0), imm: imm(-0x0010_0000) });
+        ok(
+            0x8000_006f,
+            Instr::Jal {
+                rd: x(0),
+                imm: imm(-0x0010_0000),
+            },
+        );
         // jal x1, 0xabcde
-        ok(0x4dfa_b0ef, Instr::Jal { rd: x(1), imm: imm(0x000a_bcde) });
+        ok(
+            0x4dfa_b0ef,
+            Instr::Jal {
+                rd: x(1),
+                imm: imm(0x000a_bcde),
+            },
+        );
     }
 
     #[test]

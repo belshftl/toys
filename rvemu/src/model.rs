@@ -3,6 +3,8 @@
 
 //! Abstract representation of RV64IM instructions and decode results.
 
+use crate::util::FitIntoU8;
+
 /// A register number, in [0, 31], i.e. with its top 3 bits clear.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reg(u8);
@@ -10,10 +12,7 @@ pub struct Reg(u8);
 impl Reg {
     /// Creates a new [`Reg`] by masking `value` to only its low 5 bits.
     pub fn masked(value: u32) -> Self {
-        let Ok(value) = u8::try_from(value & 0b0001_1111) else {
-            unreachable!()
-        };
-        Self(value)
+        Self((value & 0b0001_1111).fit_into_u8())
     }
 
     pub const fn get(self) -> u8 {
@@ -23,8 +22,7 @@ impl Reg {
 
 /// A normalized immediate. "Normalized" means branch/`jal` offsets are already in bytes (bit 0
 /// restored), the U-type immediate is already lshifted 12, and the value is stored already
-/// sign-extended to [`i32`]. The sign-extension is unconditional, so things like `fence`'s `fm`
-/// also get sign-extended.
+/// sign-extended to [`i32`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Imm(i32);
 
@@ -45,10 +43,7 @@ pub struct Shamt6(u8);
 impl Shamt6 {
     /// Creates a new [`Shamt6`] by masking `value` to only its low 6 bits.
     pub fn masked(value: u32) -> Self {
-        let Ok(value) = u8::try_from(value & 0b0011_1111) else {
-            unreachable!()
-        };
-        Self(value)
+        Self((value & 0b0011_1111).fit_into_u8())
     }
 
     pub const fn get(self) -> u8 {
@@ -63,10 +58,7 @@ pub struct Shamt5(u8);
 impl Shamt5 {
     /// Creates a new [`Shamt5`] by masking `value` to only its low 5 bits.
     pub fn masked(value: u32) -> Self {
-        let Ok(value) = u8::try_from(value & 0b0001_1111) else {
-            unreachable!()
-        };
-        Self(value)
+        Self((value & 0b0001_1111).fit_into_u8())
     }
 
     pub const fn get(self) -> u8 {
@@ -142,7 +134,8 @@ pub enum Instr {
     Sraw { rd: Reg, rs1: Reg, rs2: Reg },
     Or { rd: Reg, rs1: Reg, rs2: Reg },
     And { rd: Reg, rs1: Reg, rs2: Reg },
-    Fence { imm: Imm }, // rd and rs1 are to be ignored
+    // `Imm` doesn't fit well here since it's sign-extended, so use separate fields
+    Fence { fm: u8, pred: u8, succ: u8 }, // each field is 4 bits; rd and rs1 are to be ignored
     // FENCE.TSO and PAUSE are just special FENCEs, leave them out
     Ecall,
     Ebreak,
