@@ -14,7 +14,10 @@ impl FitIntoU8 for u32 {
     #[allow(clippy::as_conversions)]
     #[allow(clippy::cast_possible_truncation)]
     fn fit_into_u8(self) -> u8 {
-        debug_assert!(u8::try_from(self).is_ok());
+        debug_assert!(
+            u8::try_from(self).is_ok(),
+            "fit_into_u8 operand doesn't actually fit into a u8"
+        );
         self as u8
     }
 }

@@ -20,6 +20,7 @@
 #![allow(clippy::too_many_lines)]
 
 pub mod decode;
+pub mod disasm;
 pub mod model;
 
 mod util;

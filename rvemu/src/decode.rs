@@ -3,7 +3,7 @@
 
 //! Decoder.
 
-use crate::model::{DecodeResult, Decoded, Illegal, Imm, Instr, Len, Reg, Shamt5, Shamt6};
+use crate::model::{Fence, Imm, Instr, Reg, Shamt5, Shamt6};
 use crate::util::FitIntoU8;
 
 // ----------------------------------------------------------------------------
@@ -75,69 +75,64 @@ fn shamt5(word: u32) -> Shamt5 {
     Shamt5::masked(word >> 20)
 }
 
-fn fm_pred_succ(word: u32) -> (u8, u8, u8) {
-    let packed = word >> 20;
-    (
-        ((packed & 0xf00) >> 8).fit_into_u8(),
-        ((packed & 0xf0) >> 4).fit_into_u8(),
-        (packed & 0xf).fit_into_u8(),
-    )
+fn fence(word: u32) -> Fence {
+    Fence::unpacked_normalized(word >> 20)
 }
 
 // ----------------------------------------------------------------------------
 // particular opcodes
-fn decode_load(word: u32) -> Result<Instr, Illegal> {
+fn decode_load(word: u32) -> Option<Instr> {
     let rd = rd(word);
     let rs1 = rs1(word);
     let imm = imm_i(word);
     match funct3(word) {
-        0b000 => Ok(Instr::Lb { rd, rs1, imm }),
-        0b001 => Ok(Instr::Lh { rd, rs1, imm }),
-        0b010 => Ok(Instr::Lw { rd, rs1, imm }),
-        0b011 => Ok(Instr::Ld { rd, rs1, imm }),
-        0b100 => Ok(Instr::Lbu { rd, rs1, imm }),
-        0b101 => Ok(Instr::Lhu { rd, rs1, imm }),
-        0b110 => Ok(Instr::Lwu { rd, rs1, imm }),
-        0b111 => Err(word.into()),
+        0b000 => Some(Instr::Lb { rd, rs1, imm }),
+        0b001 => Some(Instr::Lh { rd, rs1, imm }),
+        0b010 => Some(Instr::Lw { rd, rs1, imm }),
+        0b011 => Some(Instr::Ld { rd, rs1, imm }),
+        0b100 => Some(Instr::Lbu { rd, rs1, imm }),
+        0b101 => Some(Instr::Lhu { rd, rs1, imm }),
+        0b110 => Some(Instr::Lwu { rd, rs1, imm }),
+        0b111 => None,
         _ => unreachable!(),
     }
 }
 
-fn decode_misc_mem(word: u32) -> Result<Instr, Illegal> {
-    let (fm, pred, succ) = fm_pred_succ(word);
+fn decode_misc_mem(word: u32) -> Option<Instr> {
+    let fence = fence(word);
     match funct3(word) {
-        0b000 => Ok(Instr::Fence { fm, pred, succ }),
-        0b001..=0b111 => Err(word.into()),
+        0b000 => Some(Instr::Fence { fence }),
+        0b001..=0b111 => None,
         _ => unreachable!(),
     }
 }
 
-fn decode_op_imm(word: u32) -> Result<Instr, Illegal> {
+fn decode_op_imm(word: u32) -> Option<Instr> {
     let rd = rd(word);
     let rs1 = rs1(word);
     let imm = imm_i(word);
     match funct3(word) {
-        0b000 => Ok(Instr::Addi { rd, rs1, imm }),
+        0b000 => Some(Instr::Addi { rd, rs1, imm }),
         0b001 => {
             let shamt = shamt6(word);
             match funct6(word) {
-                0b00_0000 => Ok(Instr::Slli { rd, rs1, shamt }),
-                _ => Err(word.into()),
+                0b00_0000 => Some(Instr::Slli { rd, rs1, shamt }),
+                _ => None,
             }
         }
-        0b010 => Ok(Instr::Slti { rd, rs1, imm }),
-        0b011 => Ok(Instr::Sltiu { rd, rs1, imm }),
-        0b100 => Ok(Instr::Xori { rd, rs1, imm }),
+        0b010 => Some(Instr::Slti { rd, rs1, imm }),
+        0b011 => Some(Instr::Sltiu { rd, rs1, imm }),
+        0b100 => Some(Instr::Xori { rd, rs1, imm }),
         0b101 => {
             let shamt = shamt6(word);
             match funct6(word) {
-                0b00_0000 => Ok(Instr::Srli { rd, rs1, shamt }),
-                0b01_0000 => Ok(Instr::Srai { rd, rs1, shamt }),
-                _ => Err(word.into()),
+                0b00_0000 => Some(Instr::Srli { rd, rs1, shamt }),
+                0b01_0000 => Some(Instr::Srai { rd, rs1, shamt }),
+                _ => None,
             }
         }
-        0b110 => Ok(Instr::Ori { rd, rs1, imm }),
-        0b111 => Ok(Instr::Andi { rd, rs1, imm }),
+        0b110 => Some(Instr::Ori { rd, rs1, imm }),
+        0b111 => Some(Instr::Andi { rd, rs1, imm }),
         _ => unreachable!(),
     }
 }
@@ -148,94 +143,94 @@ fn decode_auipc(word: u32) -> Instr {
     Instr::Auipc { rd, imm }
 }
 
-fn decode_op_imm_32(word: u32) -> Result<Instr, Illegal> {
+fn decode_op_imm_32(word: u32) -> Option<Instr> {
     let rd = rd(word);
     let rs1 = rs1(word);
     match funct3(word) {
         0b000 => {
             let imm = imm_i(word);
-            Ok(Instr::Addiw { rd, rs1, imm })
+            Some(Instr::Addiw { rd, rs1, imm })
         }
         0b001 => {
             let shamt = shamt5(word);
             match funct7(word) {
-                0b000_0000 => Ok(Instr::Slliw { rd, rs1, shamt }),
-                _ => Err(word.into()),
+                0b000_0000 => Some(Instr::Slliw { rd, rs1, shamt }),
+                _ => None,
             }
         }
         0b101 => {
             let shamt = shamt5(word);
             match funct7(word) {
-                0b000_0000 => Ok(Instr::Srliw { rd, rs1, shamt }),
-                0b010_0000 => Ok(Instr::Sraiw { rd, rs1, shamt }),
-                _ => Err(word.into()),
+                0b000_0000 => Some(Instr::Srliw { rd, rs1, shamt }),
+                0b010_0000 => Some(Instr::Sraiw { rd, rs1, shamt }),
+                _ => None,
             }
         }
-        0b010 | 0b011 | 0b100 | 0b110 | 0b111 => Err(word.into()),
+        0b010 | 0b011 | 0b100 | 0b110 | 0b111 => None,
         _ => unreachable!(),
     }
 }
 
-fn decode_store(word: u32) -> Result<Instr, Illegal> {
+fn decode_store(word: u32) -> Option<Instr> {
     let rs1 = rs1(word);
     let rs2 = rs2(word);
     let imm = imm_s(word);
     match funct3(word) {
-        0b000 => Ok(Instr::Sb { rs1, rs2, imm }),
-        0b001 => Ok(Instr::Sh { rs1, rs2, imm }),
-        0b010 => Ok(Instr::Sw { rs1, rs2, imm }),
-        0b011 => Ok(Instr::Sd { rs1, rs2, imm }),
-        0b100..=0b111 => Err(word.into()),
+        0b000 => Some(Instr::Sb { rs1, rs2, imm }),
+        0b001 => Some(Instr::Sh { rs1, rs2, imm }),
+        0b010 => Some(Instr::Sw { rs1, rs2, imm }),
+        0b011 => Some(Instr::Sd { rs1, rs2, imm }),
+        0b100..=0b111 => None,
         _ => unreachable!(),
     }
 }
 
-fn decode_op(word: u32) -> Result<Instr, Illegal> {
+fn decode_op(word: u32) -> Option<Instr> {
     let rd = rd(word);
     let rs1 = rs1(word);
     let rs2 = rs2(word);
     match funct3(word) {
         0b000 => match funct7(word) {
-            0b000_0000 => Ok(Instr::Add { rd, rs1, rs2 }),
-            0b000_0001 => Ok(Instr::Mul { rd, rs1, rs2 }),
-            0b010_0000 => Ok(Instr::Sub { rd, rs1, rs2 }),
-            _ => Err(word.into()),
+            0b000_0000 => Some(Instr::Add { rd, rs1, rs2 }),
+            0b000_0001 => Some(Instr::Mul { rd, rs1, rs2 }),
+            0b010_0000 => Some(Instr::Sub { rd, rs1, rs2 }),
+            _ => None,
         },
         0b001 => match funct7(word) {
-            0b000_0000 => Ok(Instr::Sll { rd, rs1, rs2 }),
-            0b000_0001 => Ok(Instr::Mulh { rd, rs1, rs2 }),
-            _ => Err(word.into()),
+            0b000_0000 => Some(Instr::Sll { rd, rs1, rs2 }),
+            0b000_0001 => Some(Instr::Mulh { rd, rs1, rs2 }),
+            _ => None,
         },
         0b010 => match funct7(word) {
-            0b000_0000 => Ok(Instr::Slt { rd, rs1, rs2 }),
-            0b000_0001 => Ok(Instr::Mulhsu { rd, rs1, rs2 }),
-            _ => Err(word.into()),
+            0b000_0000 => Some(Instr::Slt { rd, rs1, rs2 }),
+            0b000_0001 => Some(Instr::Mulhsu { rd, rs1, rs2 }),
+            _ => None,
         },
         0b011 => match funct7(word) {
-            0b000_0000 => Ok(Instr::Sltu { rd, rs1, rs2 }),
-            0b000_0001 => Ok(Instr::Mulhu { rd, rs1, rs2 }),
-            _ => Err(word.into()),
+            0b000_0000 => Some(Instr::Sltu { rd, rs1, rs2 }),
+            0b000_0001 => Some(Instr::Mulhu { rd, rs1, rs2 }),
+            _ => None,
         },
         0b100 => match funct7(word) {
-            0b000_0000 => Ok(Instr::Xor { rd, rs1, rs2 }),
-            0b000_0001 => Ok(Instr::Div { rd, rs1, rs2 }),
-            _ => Err(word.into()),
+            0b000_0000 => Some(Instr::Xor { rd, rs1, rs2 }),
+            0b000_0001 => Some(Instr::Div { rd, rs1, rs2 }),
+            _ => None,
         },
         0b101 => match funct7(word) {
-            0b000_0000 => Ok(Instr::Srl { rd, rs1, rs2 }),
-            0b000_0001 => Ok(Instr::Divu { rd, rs1, rs2 }),
-            0b010_0000 => Ok(Instr::Sra { rd, rs1, rs2 }),
-            _ => Err(word.into()),
+            0b000_0000 => Some(Instr::Srl { rd, rs1, rs2 }),
+            0b000_0001 => Some(Instr::Divu { rd, rs1, rs2 }),
+            0b010_0000 => Some(Instr::Sra { rd, rs1, rs2 }),
+            _ => None,
         },
         0b110 => match funct7(word) {
-            0b000_0000 => Ok(Instr::Or { rd, rs1, rs2 }),
-            0b000_0001 => Ok(Instr::Rem { rd, rs1, rs2 }),
-            _ => Err(word.into()),
+            0b000_0000 => Some(Instr::Or { rd, rs1, rs2 }),
+            0b000_0001 => Some(Instr::Rem { rd, rs1, rs2 }),
+            _ => None,
         },
         0b111 => match funct7(word) {
-            0b000_0000 => Ok(Instr::And { rd, rs1, rs2 }),
-            0b000_0001 => Ok(Instr::Remu { rd, rs1, rs2 }),
-            _ => Err(word.into()),
+            0b000_0000 => Some(Instr::And { rd, rs1, rs2 }),
+            0b000_0001 => Some(Instr::Remu { rd, rs1, rs2 }),
+            _ => None,
         },
         _ => unreachable!(),
     }
@@ -247,67 +242,67 @@ fn decode_lui(word: u32) -> Instr {
     Instr::Lui { rd, imm }
 }
 
-fn decode_op_32(word: u32) -> Result<Instr, Illegal> {
+fn decode_op_32(word: u32) -> Option<Instr> {
     let rd = rd(word);
     let rs1 = rs1(word);
     let rs2 = rs2(word);
     match funct3(word) {
         0b000 => match funct7(word) {
-            0b000_0000 => Ok(Instr::Addw { rd, rs1, rs2 }),
-            0b000_0001 => Ok(Instr::Mulw { rd, rs1, rs2 }),
-            0b010_0000 => Ok(Instr::Subw { rd, rs1, rs2 }),
-            _ => Err(word.into()),
+            0b000_0000 => Some(Instr::Addw { rd, rs1, rs2 }),
+            0b000_0001 => Some(Instr::Mulw { rd, rs1, rs2 }),
+            0b010_0000 => Some(Instr::Subw { rd, rs1, rs2 }),
+            _ => None,
         },
         0b001 => match funct7(word) {
-            0b000_0000 => Ok(Instr::Sllw { rd, rs1, rs2 }),
-            _ => Err(word.into()),
+            0b000_0000 => Some(Instr::Sllw { rd, rs1, rs2 }),
+            _ => None,
         },
         0b100 => match funct7(word) {
-            0b000_0001 => Ok(Instr::Divw { rd, rs1, rs2 }),
-            _ => Err(word.into()),
+            0b000_0001 => Some(Instr::Divw { rd, rs1, rs2 }),
+            _ => None,
         },
         0b101 => match funct7(word) {
-            0b000_0000 => Ok(Instr::Srlw { rd, rs1, rs2 }),
-            0b000_0001 => Ok(Instr::Divuw { rd, rs1, rs2 }),
-            0b010_0000 => Ok(Instr::Sraw { rd, rs1, rs2 }),
-            _ => Err(word.into()),
+            0b000_0000 => Some(Instr::Srlw { rd, rs1, rs2 }),
+            0b000_0001 => Some(Instr::Divuw { rd, rs1, rs2 }),
+            0b010_0000 => Some(Instr::Sraw { rd, rs1, rs2 }),
+            _ => None,
         },
         0b110 => match funct7(word) {
-            0b000_0001 => Ok(Instr::Remw { rd, rs1, rs2 }),
-            _ => Err(word.into()),
+            0b000_0001 => Some(Instr::Remw { rd, rs1, rs2 }),
+            _ => None,
         },
         0b111 => match funct7(word) {
-            0b000_0001 => Ok(Instr::Remuw { rd, rs1, rs2 }),
-            _ => Err(word.into()),
+            0b000_0001 => Some(Instr::Remuw { rd, rs1, rs2 }),
+            _ => None,
         },
-        0b010 | 0b011 => Err(word.into()),
+        0b010 | 0b011 => None,
         _ => unreachable!(),
     }
 }
 
-fn decode_branch(word: u32) -> Result<Instr, Illegal> {
+fn decode_branch(word: u32) -> Option<Instr> {
     let rs1 = rs1(word);
     let rs2 = rs2(word);
     let imm = imm_b(word);
     match funct3(word) {
-        0b000 => Ok(Instr::Beq { rs1, rs2, imm }),
-        0b001 => Ok(Instr::Bne { rs1, rs2, imm }),
-        0b100 => Ok(Instr::Blt { rs1, rs2, imm }),
-        0b101 => Ok(Instr::Bge { rs1, rs2, imm }),
-        0b110 => Ok(Instr::Bltu { rs1, rs2, imm }),
-        0b111 => Ok(Instr::Bgeu { rs1, rs2, imm }),
-        0b010 | 0b011 => Err(word.into()),
+        0b000 => Some(Instr::Beq { rs1, rs2, imm }),
+        0b001 => Some(Instr::Bne { rs1, rs2, imm }),
+        0b100 => Some(Instr::Blt { rs1, rs2, imm }),
+        0b101 => Some(Instr::Bge { rs1, rs2, imm }),
+        0b110 => Some(Instr::Bltu { rs1, rs2, imm }),
+        0b111 => Some(Instr::Bgeu { rs1, rs2, imm }),
+        0b010 | 0b011 => None,
         _ => unreachable!(),
     }
 }
 
-fn decode_jalr(word: u32) -> Result<Instr, Illegal> {
+fn decode_jalr(word: u32) -> Option<Instr> {
     let rd = rd(word);
     let rs1 = rs1(word);
     let imm = imm_i(word);
     match funct3(word) {
-        0b000 => Ok(Instr::Jalr { rd, rs1, imm }),
-        0b001..=0b111 => Err(word.into()),
+        0b000 => Some(Instr::Jalr { rd, rs1, imm }),
+        0b001..=0b111 => None,
         _ => unreachable!(),
     }
 }
@@ -318,46 +313,44 @@ fn decode_jal(word: u32) -> Instr {
     Instr::Jal { rd, imm }
 }
 
-fn decode_system(word: u32) -> Result<Instr, Illegal> {
+fn decode_system(word: u32) -> Option<Instr> {
     if rd(word).get() != 0 || funct3(word) != 0 || rs1(word).get() != 0 {
-        return Err(word.into());
+        return None;
     }
     match imm_i(word).get() {
-        0 => Ok(Instr::Ecall),
-        1 => Ok(Instr::Ebreak),
-        _ => Err(word.into()),
+        0 => Some(Instr::Ecall),
+        1 => Some(Instr::Ebreak),
+        _ => None,
     }
 }
 
 // ----------------------------------------------------------------------------
 // unified decode function
-pub fn decode(word: u32) -> DecodeResult {
+
+/// Decodes an instruction word of length 4 (low bits `11`). Returns `None` for an
+/// illegal/custom/reserved instruction, an instruction not in RV64IM, or an instruction of a length
+/// other than `11`.
+pub fn decode_len4(word: u32) -> Option<Instr> {
     if word & 0b11 != 0b11 {
-        return Err(word.into());
+        return None;
     }
 
-    let instr = match (word & 0b0111_1100) >> 2 {
-        0b00_000 => decode_load(word)?,      // LOAD
-        0b00_011 => decode_misc_mem(word)?,  // MISC-MEM
-        0b00_100 => decode_op_imm(word)?,    // OP-IMM
-        0b00_101 => decode_auipc(word),      // AUIPC
-        0b00_110 => decode_op_imm_32(word)?, // OP-IMM-32
-        0b01_000 => decode_store(word)?,     // STORE
-        0b01_100 => decode_op(word)?,        // OP
-        0b01_101 => decode_lui(word),        // LUI
-        0b01_110 => decode_op_32(word)?,     // OP-32
-        0b11_000 => decode_branch(word)?,    // BRANCH
-        0b11_001 => decode_jalr(word)?,      // JALR
-        0b11_011 => decode_jal(word),        // JAL
-        0b11_100 => decode_system(word)?,    // SYSTEM
-        _ => return Err(word.into()),
-    };
-
-    Ok(Decoded {
-        len: Len::Four,
-        instr,
-        raw: word,
-    })
+    match (word & 0b0111_1100) >> 2 {
+        0b00_000 => decode_load(word),        // LOAD
+        0b00_011 => decode_misc_mem(word),    // MISC-MEM
+        0b00_100 => decode_op_imm(word),      // OP-IMM
+        0b00_101 => Some(decode_auipc(word)), // AUIPC
+        0b00_110 => decode_op_imm_32(word),   // OP-IMM-32
+        0b01_000 => decode_store(word),       // STORE
+        0b01_100 => decode_op(word),          // OP
+        0b01_101 => Some(decode_lui(word)),   // LUI
+        0b01_110 => decode_op_32(word),       // OP-32
+        0b11_000 => decode_branch(word),      // BRANCH
+        0b11_001 => decode_jalr(word),        // JALR
+        0b11_011 => Some(decode_jal(word)),   // JAL
+        0b11_100 => decode_system(word),      // SYSTEM
+        _ => None,
+    }
 }
 
 // ----------------------------------------------------------------------------
@@ -387,24 +380,12 @@ mod tests {
 
     #[track_caller]
     fn ok(word: u32, instr: Instr) {
-        assert_eq!(
-            decode(word),
-            Ok(Decoded {
-                len: Len::Four,
-                instr,
-                raw: word
-            }),
-            "word {word:#010x}",
-        );
+        assert_eq!(decode_len4(word), Some(instr), "word {word:#010x}");
     }
 
     #[track_caller]
     fn illegal(word: u32) {
-        assert_eq!(
-            decode(word),
-            Err(Illegal { raw: word }),
-            "word {word:#010x}"
-        );
+        assert_eq!(decode_len4(word), None, "word {word:#010x}");
     }
 
     #[test]
@@ -483,36 +464,35 @@ mod tests {
         ok(
             0x0ff0_000f,
             Instr::Fence {
-                fm: 0b0000,
-                pred: 0b1111,
-                succ: 0b1111,
+                fence: Fence::unpacked_normalized(0b0000_1111_1111),
             },
         );
         // fence.tso
         ok(
             0x8330_000f,
             Instr::Fence {
-                fm: 0b1000,
-                pred: 0b0011,
-                succ: 0b0011,
+                fence: Fence::unpacked_normalized(0b1000_0011_0011),
             },
         );
         // pause
         ok(
             0x0100_000f,
             Instr::Fence {
-                fm: 0b0000,
-                pred: 0b0001,
-                succ: 0b0000,
+                fence: Fence::unpacked_normalized(0b0000_0001_0000),
             },
         );
         // fence iorw, iorw with rd = x1, rs1 = x1
         ok(
             0x0ff0_808f,
             Instr::Fence {
-                fm: 0b0000,
-                pred: 0b1111,
-                succ: 0b1111,
+                fence: Fence::unpacked_normalized(0b0000_1111_1111),
+            },
+        );
+        // fence.tso with pred, succ = iorw, iorw
+        ok(
+            0x8ff0_000f,
+            Instr::Fence {
+                fence: Fence::unpacked_normalized(0b0000_1111_1111),
             },
         );
         // fence.i (zifencei is unsupported)

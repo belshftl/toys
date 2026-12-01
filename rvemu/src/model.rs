@@ -3,6 +3,8 @@
 
 //! Abstract representation of RV64IM instructions and decode results.
 
+use std::fmt::Display;
+
 use crate::util::FitIntoU8;
 
 /// A register number, in [0, 31], i.e. with its top 3 bits clear.
@@ -20,7 +22,13 @@ impl Reg {
     }
 }
 
-/// A normalized immediate. "Normalized" means branch/`jal` offsets are already in bytes (bit 0
+impl Display for Reg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "x{}", self.0)
+    }
+}
+
+/// A normalized immediate. "Normalized" here means branch/`jal` offsets are already in bytes (bit 0
 /// restored), the U-type immediate is already lshifted 12, and the value is stored already
 /// sign-extended to [`i32`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +41,16 @@ impl Imm {
 
     pub const fn get(self) -> i32 {
         self.0
+    }
+}
+
+impl Display for Imm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0 < 0 {
+            write!(f, "-{:#x}", self.0.unsigned_abs())
+        } else {
+            write!(f, "{:#x}", self.0)
+        }
     }
 }
 
@@ -51,6 +69,12 @@ impl Shamt6 {
     }
 }
 
+impl Display for Shamt6 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#x}", self.0)
+    }
+}
+
 /// An `slliw`/`srliw`/`sraiw` shift amount, in [0, 31], i.e. with its top 3 bits clear.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shamt5(u8);
@@ -66,17 +90,48 @@ impl Shamt5 {
     }
 }
 
-/// Byte length of an instruction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Len {
-    Four = 4,
+impl Display for Shamt5 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#x}", self.0)
+    }
 }
 
-impl From<Len> for usize {
-    fn from(value: Len) -> Self {
-        match value {
-            Len::Four => 4,
+/// A normalized `fence` immediate, consisting of `fm`/`pred`/`succ`. "Normalized" here means `fm`
+/// equal to neither `0000` nor `1000` is normalized to `0000`, and `fm=1000` with `pred`/`succ` not
+/// equal to `0011` (i.e. `rw`) is normalized to `fm=0000`. That behavior is mandated by the spec.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fence {
+    fm: u8,
+    pred: u8,
+    succ: u8,
+}
+
+impl Fence {
+    /// Creates a new [`Fence`] by treating bytes 2 (`0xf00`), 1 (`0xf0`), and 0 (`0xf`) of `packed`
+    /// respectively as `fm`/`pred`/`succ`, and normalizing `fm` as described in the type-level
+    /// docs.
+    pub fn unpacked_normalized(packed: u32) -> Self {
+        let mut fm = ((packed & 0b1111_0000_0000) >> 8).fit_into_u8();
+        let pred = ((packed & 0b1111_0000) >> 4).fit_into_u8();
+        let succ = (packed & 0b1111).fit_into_u8();
+
+        if (fm != 0b0000 && fm != 0b1000) || (fm == 0b1000 && (pred != 0b0011 || succ != 0b0011)) {
+            fm = 0b0000;
         }
+
+        Self { fm, pred, succ }
+    }
+
+    pub const fn fm(self) -> u8 {
+        self.fm
+    }
+
+    pub const fn pred(self) -> u8 {
+        self.pred
+    }
+
+    pub const fn succ(self) -> u8 {
+        self.succ
     }
 }
 
@@ -134,8 +189,7 @@ pub enum Instr {
     Sraw { rd: Reg, rs1: Reg, rs2: Reg },
     Or { rd: Reg, rs1: Reg, rs2: Reg },
     And { rd: Reg, rs1: Reg, rs2: Reg },
-    // `Imm` doesn't fit well here since it's sign-extended, so use separate fields
-    Fence { fm: u8, pred: u8, succ: u8 }, // each field is 4 bits; rd and rs1 are to be ignored
+    Fence { fence: Fence },
     // FENCE.TSO and PAUSE are just special FENCEs, leave them out
     Ecall,
     Ebreak,
@@ -156,26 +210,3 @@ pub enum Instr {
     Remu { rd: Reg, rs1: Reg, rs2: Reg },
     Remuw { rd: Reg, rs1: Reg, rs2: Reg },
 }
-
-/// A successfully decoded instruction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Decoded {
-    pub len: Len,
-    pub instr: Instr,
-    pub raw: u32,
-}
-
-/// An unsuccessfully decoded instruction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Illegal {
-    pub raw: u32,
-}
-
-impl From<u32> for Illegal {
-    fn from(value: u32) -> Self {
-        Self { raw: value }
-    }
-}
-
-/// An instruction that may or may not have been decoded successfully.
-pub type DecodeResult = Result<Decoded, Illegal>;
