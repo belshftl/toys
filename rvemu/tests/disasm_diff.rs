@@ -8,9 +8,9 @@
 //! they're not in `$PATH`, you can set the `RVEMU_TESTS_LLVM_ROOT` environment variable to the
 //! directory the `llvm-objcopy` and `llvm-objdump` binaries are in. `RVEMU_TESTS_SEED` can be set
 //! to set the RNG seed used by [`random_words`].
-
-#![allow(clippy::expect_used)]
-#![allow(clippy::unwrap_used)]
+//!
+//! Older versions of `llvm-objdump` seem to format their output differently, which may break this
+//! test. It was written against LLVM version 23.1.6.
 
 use duct::{IntoExecutablePath, cmd};
 use fastrand::Rng;
@@ -18,6 +18,18 @@ use regex::Regex;
 use std::iter::repeat_with;
 use std::path::PathBuf;
 use std::sync::LazyLock;
+
+const fn decode_le_words<const N: usize>(b: &[u8]) -> [u32; N] {
+    assert!(b.len() == N * 4, "test words byte length must be a multiple of 4");
+    let mut out = [0u32; N];
+    let mut i = 0;
+    while i < N {
+        let j = i * 4;
+        out[i] = u32::from_le_bytes([b[j], b[j + 1], b[j + 2], b[j + 3]]);
+        i += 1;
+    }
+    out
+}
 
 static DUMPED_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s+(?<pc>[0-9a-f]+):\s+(?<word>[0-9a-f]{8})\s+(?<instr><unknown>|[a-z.]+)(?:\s+(?<operands>[\sa-z0-9()+\-,]+?))?(?:\s+<[^>]*>)?$").unwrap()
@@ -117,13 +129,23 @@ fn run_diff(words: &[u32]) {
     let dis = disasm(words);
     let dis_parsed = parse_dump(&dis);
 
-    assert_eq!(llvm_parsed.len(), dis_parsed.len());
+    assert_eq!(llvm_parsed.len(), words.len(), "parsed only {} dumped instructions from llvm-objdump output, compared to the {} given to it; maybe the installed llvm-objdump version formats output differently?", llvm_parsed.len(), words.len());
+    assert_eq!(dis_parsed.len(), words.len(), "disasm only printed {} instructions of the {} given to it", dis_parsed.len(), words.len());
+
     for (l, d) in llvm_parsed.iter().zip(dis_parsed.iter()) {
         let ls = format!("{}: {}    {} {}", l.pc, l.word, l.instr, l.operands);
         let ds = format!("{}: {}    {} {}", d.pc, d.word, d.instr, d.operands);
         println!("{ls:<55} | {ds:<55}");
         assert_eq!(l, d);
     }
+}
+
+#[test]
+#[ignore = "requires llvm-objcopy and llvm-objdump installed"]
+fn coverage() {
+    const BYTES: &[u8] = include_bytes!("fixtures/coverage.bin");
+    const WORDS: [u32; BYTES.len() / 4] = decode_le_words(BYTES);
+    run_diff(&WORDS);
 }
 
 #[test]

@@ -556,6 +556,15 @@ mod tests {
                 imm: imm(0xff),
             },
         );
+        // ori x0, x10, 1; with zicbop, prefetch.r 0(x10)
+        ok(
+            0x0015_6013,
+            Instr::Ori {
+                rd: x(0),
+                rs1: x(10),
+                imm: imm(1),
+            },
+        );
         // andi x10, x11, 0xff
         ok(
             0x0ff5_f513,

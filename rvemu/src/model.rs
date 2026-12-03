@@ -107,9 +107,8 @@ pub struct Fence {
 }
 
 impl Fence {
-    /// Creates a new [`Fence`] by treating bytes 2 (`0xf00`), 1 (`0xf0`), and 0 (`0xf`) of `packed`
-    /// respectively as `fm`/`pred`/`succ`, and normalizing `fm` as described in the type-level
-    /// docs.
+    /// Creates a new [`Fence`] by treating bits [11:8], [7:4], and [3:0] of `packed` respectively
+    /// as `fm`/`pred`/`succ`, and normalizing `fm` as described in the type-level docs.
     pub fn unpacked_normalized(packed: u32) -> Self {
         let mut fm = ((packed & 0xf00) >> 8).fit_into_u8();
         let pred = ((packed & 0xf0) >> 4).fit_into_u8();
