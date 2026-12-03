@@ -40,10 +40,10 @@ impl Display for Iorw {
             write!(
                 f,
                 "{}{}{}{}",
-                if self.0 & 0b0001 == 0b0001 { "i" } else { "" },
-                if self.0 & 0b0010 == 0b0010 { "o" } else { "" },
-                if self.0 & 0b0100 == 0b0100 { "r" } else { "" },
-                if self.0 & 0b1000 == 0b1000 { "w" } else { "" },
+                if self.0 & 0b1000 == 0b1000 { "i" } else { "" },
+                if self.0 & 0b0100 == 0b0100 { "o" } else { "" },
+                if self.0 & 0b0010 == 0b0010 { "r" } else { "" },
+                if self.0 & 0b0001 == 0b0001 { "w" } else { "" },
             )
         }
     }
@@ -139,7 +139,7 @@ fn format_instr(instr: Instr, pc: u64, w: &mut impl Write) -> std::fmt::Result {
 ///   `fence` are ignored; the spec mandates this behavior, but `llvm-objdump` doesn't follow it.
 ///
 /// Returns `None` if `words` is empty.
-pub fn format(words: &[u32]) -> Option<String> {
+pub fn disasm(words: &[u32]) -> Option<String> {
     #[track_caller]
     fn chk(r: std::fmt::Result) {
         match r {
@@ -152,20 +152,21 @@ pub fn format(words: &[u32]) -> Option<String> {
         return None;
     }
 
-    let mut out = String::with_capacity(32 * words.len());
+    let mut out = String::with_capacity(words.len().saturating_mul(48));
     let mut pc = 0;
-    let Ok(pc_max_digits) = usize::try_from(words.len().ilog2() / 4 + 1) else {
-        // `ilog2(n) / 4 + 1` is equal to `n` at `n = 1` and less than `n` for `n > 1`; if
-        // `words.len()` fit into a `usize`, then this can too
+    // `words.len() * 4` can't overflow since the size of one element is 4
+    let Ok(pc_max_digits) = usize::try_from((words.len() * 4).ilog2() / 4 + 1) else {
+        // `ilog2(n * 4) / 4 + 1 <= n` for every positive integer `n`
         unreachable!()
     };
 
-    for (raw, dec) in words.iter().map(|w| (*w, decode_len4(*w))) {
+    for (raw, dec) in words.iter().map(|&w| (w, decode_len4(w))) {
         chk(write!(out, "  {pc:>pc_max_digits$x}: {raw:08x}        "));
         match dec {
             Some(instr) => chk(format_instr(instr, pc, &mut out)),
             _ => out.push_str("<unknown>"),
         }
+        out.push('\n');
         pc += 4;
     }
 

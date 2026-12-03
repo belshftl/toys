@@ -97,8 +97,8 @@ impl Display for Shamt5 {
 }
 
 /// A normalized `fence` immediate, consisting of `fm`/`pred`/`succ`. "Normalized" here means `fm`
-/// equal to neither `0000` nor `1000` is normalized to `0000`, and `fm=1000` with `pred`/`succ` not
-/// equal to `0011` (i.e. `rw`) is normalized to `fm=0000`. That behavior is mandated by the spec.
+/// is set to `0000` unless it's equal to `1000` and `pred`/`succ` are both equal to `0011` (i.e.
+/// `rw`). That behavior is mandated by the spec.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Fence {
     fm: u8,
@@ -111,11 +111,11 @@ impl Fence {
     /// respectively as `fm`/`pred`/`succ`, and normalizing `fm` as described in the type-level
     /// docs.
     pub fn unpacked_normalized(packed: u32) -> Self {
-        let mut fm = ((packed & 0b1111_0000_0000) >> 8).fit_into_u8();
-        let pred = ((packed & 0b1111_0000) >> 4).fit_into_u8();
-        let succ = (packed & 0b1111).fit_into_u8();
+        let mut fm = ((packed & 0xf00) >> 8).fit_into_u8();
+        let pred = ((packed & 0xf0) >> 4).fit_into_u8();
+        let succ = (packed & 0xf).fit_into_u8();
 
-        if (fm != 0b0000 && fm != 0b1000) || (fm == 0b1000 && (pred != 0b0011 || succ != 0b0011)) {
+        if !(fm == 0b1000 && pred == 0b0011 && succ == 0b0011) {
             fm = 0b0000;
         }
 
