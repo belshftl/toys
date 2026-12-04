@@ -195,6 +195,10 @@
 	srli    x5, x6, 31
 	srli    x5, x6, 32
 	srli    x5, x6, 63
+	srai    x5, x6, 0
+	srai    x5, x6, 31
+	srai    x5, x6, 32
+	srai    x5, x6, 63
 	slliw   x5, x6, 0
 	slliw   x5, x6, 31
 	srliw   x5, x6, 0
@@ -205,4 +209,12 @@
 # fence pred/succ combinations
 	fence   iorw, 0
 	fence   0, iorw
+	fence   i, o
+	fence   o, i
+	fence   r, w
+	fence   w, r
+	fence   io, rw
+	fence   rw, io
+	fence   iw, or
+	fence   ir, ow
 	fence   0, 0
