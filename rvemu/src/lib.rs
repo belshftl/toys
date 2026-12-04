@@ -3,10 +3,9 @@
 
 // only for the main module, not integration tests
 #![forbid(clippy::expect_used)]
-#![forbid(clippy::unwrap_used)]
 
 pub mod decode;
-pub mod disasm;
-pub mod model;
+pub mod fmt;
+pub mod instr;
 
 mod util;

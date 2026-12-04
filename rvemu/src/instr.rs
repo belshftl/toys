@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 belshftl
 // SPDX-License-Identifier: MIT
 
-//! Abstract representation of RV64IM instructions and decode results.
+//! Abstract representation of RV64IM instructions.
 
 use std::fmt::Display;
 

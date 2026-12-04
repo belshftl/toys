@@ -19,6 +19,9 @@ pedantic = { level = "warn", priority = -1 }
 must_use_candidate = "allow"
 too_many_lines = "allow"
 
+# unwrap (expect is still allowed in tests only)
+unwrap_used = "forbid"
+
 # unsafe
 borrow_as_ptr = "forbid"
 undocumented_unsafe_blocks = "forbid"

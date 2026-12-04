@@ -32,7 +32,7 @@ const fn decode_le_words<const N: usize>(b: &[u8]) -> [u32; N] {
 }
 
 static DUMPED_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\s+(?<pc>[0-9a-f]+):\s+(?<word>[0-9a-f]{8})\s+(?<instr><unknown>|[a-z.]+)(?:\s+(?<operands>[\sa-z0-9()+\-,]+?))?(?:\s+<[^>]*>)?$").unwrap()
+    Regex::new(r"^\s+(?<pc>[0-9a-f]+):\s+(?<word>[0-9a-f]{8})\s+(?<instr><unknown>|[a-z.]+)(?:\s+(?<operands>[\sa-z0-9()+\-,]+?))?(?:\s+<[^>]*>)?$").expect("regex should be correct")
 });
 
 // duct prepends `./` to `Path` program names, but keeps `OsStr`/`&str` ones unchanged
@@ -86,8 +86,8 @@ fn llvm_objdump(words: &[u32]) -> String {
     .expect("should've successfully spawned llvm-objcopy/llvm-objdump")
 }
 
-fn disasm(words: &[u32]) -> String {
-    rvemu::disasm::disasm(words).expect("words to dump should be non-empty")
+fn format(words: &[u32]) -> String {
+    rvemu::fmt::format(words).expect("words to dump should be non-empty")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,17 +126,17 @@ fn run_diff(words: &[u32]) {
     let llvm = llvm_objdump(words);
     let llvm_parsed = parse_dump(&llvm);
 
-    let dis = disasm(words);
-    let dis_parsed = parse_dump(&dis);
+    let fmt = format(words);
+    let fmt_parsed = parse_dump(&fmt);
 
     assert_eq!(llvm_parsed.len(), words.len(), "parsed only {} dumped instructions from llvm-objdump output, compared to the {} given to it; maybe the installed llvm-objdump version formats output differently?", llvm_parsed.len(), words.len());
-    assert_eq!(dis_parsed.len(), words.len(), "disasm only printed {} instructions of the {} given to it", dis_parsed.len(), words.len());
+    assert_eq!(fmt_parsed.len(), words.len(), "fmt only printed {} instructions of the {} given to it", fmt_parsed.len(), words.len());
 
-    for (l, d) in llvm_parsed.iter().zip(dis_parsed.iter()) {
+    for (l, f) in llvm_parsed.iter().zip(fmt_parsed.iter()) {
         let ls = format!("{}: {}    {} {}", l.pc, l.word, l.instr, l.operands);
-        let ds = format!("{}: {}    {} {}", d.pc, d.word, d.instr, d.operands);
-        println!("{ls:<55} | {ds:<55}");
-        assert_eq!(l, d);
+        let fs = format!("{}: {}    {} {}", f.pc, f.word, f.instr, f.operands);
+        println!("{ls:<55} | {fs:<55}");
+        assert_eq!(l, f);
     }
 }
 

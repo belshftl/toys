@@ -3,7 +3,7 @@
 
 //! Decoder.
 
-use crate::model::{Fence, Imm, Instr, Reg, Shamt5, Shamt6};
+use crate::instr::{Fence, Imm, Instr, Reg, Shamt5, Shamt6};
 use crate::util::FitIntoU8;
 
 // ----------------------------------------------------------------------------

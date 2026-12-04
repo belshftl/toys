@@ -7,7 +7,7 @@
 use std::fmt::{Display, Write};
 
 use crate::decode::decode_len4;
-use crate::model::{Imm, Instr};
+use crate::instr::{Imm, Instr};
 
 /// Wrapper struct providing a [`Display`] for an [`Imm`] of a U-type.
 struct UTypeImm(pub Imm);
@@ -139,7 +139,7 @@ fn format_instr(instr: Instr, pc: u64, w: &mut impl Write) -> std::fmt::Result {
 ///   `fence` are ignored; the spec mandates this behavior, but `llvm-objdump` doesn't follow it.
 ///
 /// Returns `None` if `words` is empty.
-pub fn disasm(words: &[u32]) -> Option<String> {
+pub fn format(words: &[u32]) -> Option<String> {
     #[track_caller]
     fn chk(r: std::fmt::Result) {
         match r {
