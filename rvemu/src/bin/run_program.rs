@@ -21,6 +21,10 @@ fn run() -> Result<i32, Box<dyn Error>> {
     let bytes = std::fs::read(program)?;
     match cpu::run(&bytes) {
         Ok(rv) => Ok(i32::from(rv)),
-        Err(ex) => Err(format!("exception raised: {ex:?}").into()),
+        Err((ex, pc)) => Err(format!(
+            "exception raised: {:?} pc={pc:#x} tval={:#x}",
+            ex.code, ex.tval
+        )
+        .into()),
     }
 }

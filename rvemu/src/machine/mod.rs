@@ -4,3 +4,6 @@
 pub mod cpu;
 pub mod exceptions;
 pub mod memory;
+
+/// A 64-bit CPU register.
+pub type Reg = u64;

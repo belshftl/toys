@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: 2026 belshftl
 // SPDX-License-Identifier: MIT
 
-//! Exceptions and `ecall`s.
+//! Exceptions.
+
+use super::Reg;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Exception {
+pub enum ExceptionCode {
     // instructions
     InstrMisaligned,
     InstrAccessFault,
@@ -23,7 +25,7 @@ pub enum Exception {
     EcallUMode,
 }
 
-impl Exception {
+impl ExceptionCode {
     pub const fn code(self) -> u8 {
         match self {
             Self::InstrMisaligned => 0,
@@ -39,8 +41,8 @@ impl Exception {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Ecall {
-    Exit,
-    Print,
+#[derive(Debug, Clone, Copy)]
+pub struct Exception {
+    pub code: ExceptionCode,
+    pub tval: Reg,
 }
