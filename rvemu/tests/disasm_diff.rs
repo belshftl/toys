@@ -20,7 +20,10 @@ use std::path::PathBuf;
 use std::sync::LazyLock;
 
 const fn decode_le_words<const N: usize>(b: &[u8]) -> [u32; N] {
-    assert!(b.len() == N * 4, "test words byte length must be a multiple of 4");
+    assert!(
+        b.len() == N * 4,
+        "test words byte length must be a multiple of 4"
+    );
     let mut out = [0u32; N];
     let mut i = 0;
     while i < N {
@@ -87,7 +90,7 @@ fn llvm_objdump(words: &[u32]) -> String {
 }
 
 fn format(words: &[u32]) -> String {
-    rvemu::fmt::format(words).expect("words to dump should be non-empty")
+    rvemu::decode::fmt::format(words).expect("words to dump should be non-empty")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,8 +132,20 @@ fn run_diff(words: &[u32]) {
     let fmt = format(words);
     let fmt_parsed = parse_dump(&fmt);
 
-    assert_eq!(llvm_parsed.len(), words.len(), "parsed only {} dumped instructions from llvm-objdump output, compared to the {} given to it; maybe the installed llvm-objdump version formats output differently?", llvm_parsed.len(), words.len());
-    assert_eq!(fmt_parsed.len(), words.len(), "fmt only printed {} instructions of the {} given to it", fmt_parsed.len(), words.len());
+    assert_eq!(
+        llvm_parsed.len(),
+        words.len(),
+        "parsed only {} dumped instructions from llvm-objdump output, compared to the {} given to it; maybe the installed llvm-objdump version formats output differently?",
+        llvm_parsed.len(),
+        words.len()
+    );
+    assert_eq!(
+        fmt_parsed.len(),
+        words.len(),
+        "fmt only printed {} instructions of the {} given to it",
+        fmt_parsed.len(),
+        words.len()
+    );
 
     for (l, f) in llvm_parsed.iter().zip(fmt_parsed.iter()) {
         let ls = format!("{}: {}    {} {}", l.pc, l.word, l.instr, l.operands);

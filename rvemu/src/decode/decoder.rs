@@ -3,33 +3,33 @@
 
 //! Decoder.
 
-use crate::instr::{Fence, Imm, Instr, Reg, Shamt5, Shamt6};
-use crate::util::FitIntoU8;
+use crate::instr::{Fence, Imm, Instr, RegNo, Shamt5, Shamt6};
+use crate::uint::fit::FitFrom;
 
 // ----------------------------------------------------------------------------
 // extractor functions
-fn rd(word: u32) -> Reg {
-    Reg::masked(word >> 7)
+fn rd(word: u32) -> RegNo {
+    RegNo::masked(word >> 7)
 }
 
 fn funct3(word: u32) -> u8 {
-    ((word >> 12) & 0b0000_0111).fit_into_u8()
+    u8::fit_from((word >> 12) & 0b0000_0111)
 }
 
-fn rs1(word: u32) -> Reg {
-    Reg::masked(word >> 15)
+fn rs1(word: u32) -> RegNo {
+    RegNo::masked(word >> 15)
 }
 
-fn rs2(word: u32) -> Reg {
-    Reg::masked(word >> 20)
+fn rs2(word: u32) -> RegNo {
+    RegNo::masked(word >> 20)
 }
 
 fn funct6(word: u32) -> u8 {
-    (word >> 26).fit_into_u8()
+    u8::fit_from(word >> 26)
 }
 
 fn funct7(word: u32) -> u8 {
-    (word >> 25).fit_into_u8()
+    u8::fit_from(word >> 25)
 }
 
 fn imm_i(word: u32) -> Imm {
@@ -359,9 +359,9 @@ pub fn decode_len4(word: u32) -> Option<Instr> {
 mod tests {
     use super::*;
 
-    fn x(n: u32) -> Reg {
+    fn x(n: u32) -> RegNo {
         assert!(n < 32);
-        Reg::masked(n)
+        RegNo::masked(n)
     }
 
     fn imm(value: i32) -> Imm {

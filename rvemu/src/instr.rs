@@ -5,16 +5,16 @@
 
 use std::fmt::Display;
 
-use crate::util::FitIntoU8;
+use crate::uint::fit::FitFrom;
 
 /// A register number, in [0, 31], i.e. with its top 3 bits clear.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Reg(u8);
+pub struct RegNo(u8);
 
-impl Reg {
-    /// Creates a new [`Reg`] by masking `value` to only its low 5 bits.
+impl RegNo {
+    /// Creates a new [`RegNo`] by masking `value` to only its low 5 bits.
     pub fn masked(value: u32) -> Self {
-        Self((value & 0b0001_1111).fit_into_u8())
+        Self(u8::fit_from(value & 0b0001_1111))
     }
 
     pub const fn get(self) -> u8 {
@@ -22,7 +22,7 @@ impl Reg {
     }
 }
 
-impl Display for Reg {
+impl Display for RegNo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "x{}", self.0)
     }
@@ -61,7 +61,7 @@ pub struct Shamt6(u8);
 impl Shamt6 {
     /// Creates a new [`Shamt6`] by masking `value` to only its low 6 bits.
     pub fn masked(value: u32) -> Self {
-        Self((value & 0b0011_1111).fit_into_u8())
+        Self(u8::fit_from(value & 0b0011_1111))
     }
 
     pub const fn get(self) -> u8 {
@@ -82,7 +82,7 @@ pub struct Shamt5(u8);
 impl Shamt5 {
     /// Creates a new [`Shamt5`] by masking `value` to only its low 5 bits.
     pub fn masked(value: u32) -> Self {
-        Self((value & 0b0001_1111).fit_into_u8())
+        Self(u8::fit_from(value & 0b0001_1111))
     }
 
     pub const fn get(self) -> u8 {
@@ -110,9 +110,9 @@ impl Fence {
     /// Creates a new [`Fence`] by treating bits [11:8], [7:4], and [3:0] of `packed` respectively
     /// as `fm`/`pred`/`succ`, and normalizing `fm` as described in the type-level docs.
     pub fn unpacked_normalized(packed: u32) -> Self {
-        let mut fm = ((packed & 0xf00) >> 8).fit_into_u8();
-        let pred = ((packed & 0xf0) >> 4).fit_into_u8();
-        let succ = (packed & 0xf).fit_into_u8();
+        let mut fm = u8::fit_from((packed & 0xf00) >> 8);
+        let pred = u8::fit_from((packed & 0xf0) >> 4);
+        let succ = u8::fit_from(packed & 0xf);
 
         if !(fm == 0b1000 && pred == 0b0011 && succ == 0b0011) {
             fm = 0b0000;
@@ -139,73 +139,320 @@ impl Fence {
 pub enum Instr {
     // ---
     // base rv64i
-    Lui { rd: Reg, imm: Imm },
-    Auipc { rd: Reg, imm: Imm },
-    Jal { rd: Reg, imm: Imm },
-    Jalr { rd: Reg, rs1: Reg, imm: Imm },
-    Beq { rs1: Reg, rs2: Reg, imm: Imm },
-    Bne { rs1: Reg, rs2: Reg, imm: Imm },
-    Blt { rs1: Reg, rs2: Reg, imm: Imm },
-    Bge { rs1: Reg, rs2: Reg, imm: Imm },
-    Bltu { rs1: Reg, rs2: Reg, imm: Imm },
-    Bgeu { rs1: Reg, rs2: Reg, imm: Imm },
-    Lb { rd: Reg, rs1: Reg, imm: Imm },
-    Lh { rd: Reg, rs1: Reg, imm: Imm },
-    Lw { rd: Reg, rs1: Reg, imm: Imm },
-    Ld { rd: Reg, rs1: Reg, imm: Imm },
-    Lbu { rd: Reg, rs1: Reg, imm: Imm },
-    Lhu { rd: Reg, rs1: Reg, imm: Imm },
-    Lwu { rd: Reg, rs1: Reg, imm: Imm },
-    Sb { rs1: Reg, rs2: Reg, imm: Imm },
-    Sh { rs1: Reg, rs2: Reg, imm: Imm },
-    Sw { rs1: Reg, rs2: Reg, imm: Imm },
-    Sd { rs1: Reg, rs2: Reg, imm: Imm },
-    Addi { rd: Reg, rs1: Reg, imm: Imm },
-    Addiw { rd: Reg, rs1: Reg, imm: Imm },
-    Slti { rd: Reg, rs1: Reg, imm: Imm },
-    Sltiu { rd: Reg, rs1: Reg, imm: Imm },
-    Xori { rd: Reg, rs1: Reg, imm: Imm },
-    Ori { rd: Reg, rs1: Reg, imm: Imm },
-    Andi { rd: Reg, rs1: Reg, imm: Imm },
-    Slli { rd: Reg, rs1: Reg, shamt: Shamt6 },
-    Slliw { rd: Reg, rs1: Reg, shamt: Shamt5 },
-    Srli { rd: Reg, rs1: Reg, shamt: Shamt6 },
-    Srliw { rd: Reg, rs1: Reg, shamt: Shamt5 },
-    Srai { rd: Reg, rs1: Reg, shamt: Shamt6 },
-    Sraiw { rd: Reg, rs1: Reg, shamt: Shamt5 },
-    Add { rd: Reg, rs1: Reg, rs2: Reg },
-    Addw { rd: Reg, rs1: Reg, rs2: Reg },
-    Sub { rd: Reg, rs1: Reg, rs2: Reg },
-    Subw { rd: Reg, rs1: Reg, rs2: Reg },
-    Sll { rd: Reg, rs1: Reg, rs2: Reg },
-    Sllw { rd: Reg, rs1: Reg, rs2: Reg },
-    Slt { rd: Reg, rs1: Reg, rs2: Reg },
-    Sltu { rd: Reg, rs1: Reg, rs2: Reg },
-    Xor { rd: Reg, rs1: Reg, rs2: Reg },
-    Srl { rd: Reg, rs1: Reg, rs2: Reg },
-    Srlw { rd: Reg, rs1: Reg, rs2: Reg },
-    Sra { rd: Reg, rs1: Reg, rs2: Reg },
-    Sraw { rd: Reg, rs1: Reg, rs2: Reg },
-    Or { rd: Reg, rs1: Reg, rs2: Reg },
-    And { rd: Reg, rs1: Reg, rs2: Reg },
-    Fence { fence: Fence },
+    Lui {
+        rd: RegNo,
+        imm: Imm,
+    },
+    Auipc {
+        rd: RegNo,
+        imm: Imm,
+    },
+    Jal {
+        rd: RegNo,
+        imm: Imm,
+    },
+    Jalr {
+        rd: RegNo,
+        rs1: RegNo,
+        imm: Imm,
+    },
+    Beq {
+        rs1: RegNo,
+        rs2: RegNo,
+        imm: Imm,
+    },
+    Bne {
+        rs1: RegNo,
+        rs2: RegNo,
+        imm: Imm,
+    },
+    Blt {
+        rs1: RegNo,
+        rs2: RegNo,
+        imm: Imm,
+    },
+    Bge {
+        rs1: RegNo,
+        rs2: RegNo,
+        imm: Imm,
+    },
+    Bltu {
+        rs1: RegNo,
+        rs2: RegNo,
+        imm: Imm,
+    },
+    Bgeu {
+        rs1: RegNo,
+        rs2: RegNo,
+        imm: Imm,
+    },
+    Lb {
+        rd: RegNo,
+        rs1: RegNo,
+        imm: Imm,
+    },
+    Lh {
+        rd: RegNo,
+        rs1: RegNo,
+        imm: Imm,
+    },
+    Lw {
+        rd: RegNo,
+        rs1: RegNo,
+        imm: Imm,
+    },
+    Ld {
+        rd: RegNo,
+        rs1: RegNo,
+        imm: Imm,
+    },
+    Lbu {
+        rd: RegNo,
+        rs1: RegNo,
+        imm: Imm,
+    },
+    Lhu {
+        rd: RegNo,
+        rs1: RegNo,
+        imm: Imm,
+    },
+    Lwu {
+        rd: RegNo,
+        rs1: RegNo,
+        imm: Imm,
+    },
+    Sb {
+        rs1: RegNo,
+        rs2: RegNo,
+        imm: Imm,
+    },
+    Sh {
+        rs1: RegNo,
+        rs2: RegNo,
+        imm: Imm,
+    },
+    Sw {
+        rs1: RegNo,
+        rs2: RegNo,
+        imm: Imm,
+    },
+    Sd {
+        rs1: RegNo,
+        rs2: RegNo,
+        imm: Imm,
+    },
+    Addi {
+        rd: RegNo,
+        rs1: RegNo,
+        imm: Imm,
+    },
+    Addiw {
+        rd: RegNo,
+        rs1: RegNo,
+        imm: Imm,
+    },
+    Slti {
+        rd: RegNo,
+        rs1: RegNo,
+        imm: Imm,
+    },
+    Sltiu {
+        rd: RegNo,
+        rs1: RegNo,
+        imm: Imm,
+    },
+    Xori {
+        rd: RegNo,
+        rs1: RegNo,
+        imm: Imm,
+    },
+    Ori {
+        rd: RegNo,
+        rs1: RegNo,
+        imm: Imm,
+    },
+    Andi {
+        rd: RegNo,
+        rs1: RegNo,
+        imm: Imm,
+    },
+    Slli {
+        rd: RegNo,
+        rs1: RegNo,
+        shamt: Shamt6,
+    },
+    Slliw {
+        rd: RegNo,
+        rs1: RegNo,
+        shamt: Shamt5,
+    },
+    Srli {
+        rd: RegNo,
+        rs1: RegNo,
+        shamt: Shamt6,
+    },
+    Srliw {
+        rd: RegNo,
+        rs1: RegNo,
+        shamt: Shamt5,
+    },
+    Srai {
+        rd: RegNo,
+        rs1: RegNo,
+        shamt: Shamt6,
+    },
+    Sraiw {
+        rd: RegNo,
+        rs1: RegNo,
+        shamt: Shamt5,
+    },
+    Add {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+    },
+    Addw {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+    },
+    Sub {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+    },
+    Subw {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+    },
+    Sll {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+    },
+    Sllw {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+    },
+    Slt {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+    },
+    Sltu {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+    },
+    Xor {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+    },
+    Srl {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+    },
+    Srlw {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+    },
+    Sra {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+    },
+    Sraw {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+    },
+    Or {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+    },
+    And {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+    },
+    Fence {
+        fence: Fence,
+    },
     // FENCE.TSO and PAUSE are just special FENCEs, leave them out
     Ecall,
     Ebreak,
 
     // ---
     // m extension
-    Mul { rd: Reg, rs1: Reg, rs2: Reg },
-    Mulh { rd: Reg, rs1: Reg, rs2: Reg },
-    Mulw { rd: Reg, rs1: Reg, rs2: Reg },
-    Mulhsu { rd: Reg, rs1: Reg, rs2: Reg },
-    Mulhu { rd: Reg, rs1: Reg, rs2: Reg },
-    Div { rd: Reg, rs1: Reg, rs2: Reg },
-    Divw { rd: Reg, rs1: Reg, rs2: Reg },
-    Divu { rd: Reg, rs1: Reg, rs2: Reg },
-    Divuw { rd: Reg, rs1: Reg, rs2: Reg },
-    Rem { rd: Reg, rs1: Reg, rs2: Reg },
-    Remw { rd: Reg, rs1: Reg, rs2: Reg },
-    Remu { rd: Reg, rs1: Reg, rs2: Reg },
-    Remuw { rd: Reg, rs1: Reg, rs2: Reg },
+    Mul {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+    },
+    Mulh {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+    },
+    Mulw {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+    },
+    Mulhsu {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+    },
+    Mulhu {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+    },
+    Div {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+    },
+    Divw {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+    },
+    Divu {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+    },
+    Divuw {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+    },
+    Rem {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+    },
+    Remw {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+    },
+    Remu {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+    },
+    Remuw {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+    },
 }

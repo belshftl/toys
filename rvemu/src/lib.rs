@@ -5,7 +5,7 @@
 #![forbid(clippy::expect_used)]
 
 pub mod decode;
-pub mod fmt;
 pub mod instr;
+pub mod machine;
 
-mod util;
+mod uint;

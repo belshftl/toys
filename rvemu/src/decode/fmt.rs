@@ -6,7 +6,7 @@
 
 use std::fmt::{Display, Write};
 
-use crate::decode::decode_len4;
+use super::decoder::decode_len4;
 use crate::instr::{Imm, Instr};
 
 /// Wrapper struct providing a [`Display`] for an [`Imm`] of a U-type.
