@@ -136,7 +136,9 @@ fn format_instr(instr: Instr, pc: u64, w: &mut impl Write) -> std::fmt::Result {
 /// - the kind/amount of whitespace between columns differs;
 /// - a reserved `fence` configuration (e.g. `fm` equal to neither `0000` nor `1000`, or `fm=1000`
 ///   and `pred`/`succ` not equal to `0011` i.e. `rw`) is treated as `fm=0000`, and `rd`/`rs1` on a
-///   `fence` are ignored; the spec mandates this behavior, but `llvm-objdump` doesn't follow it.
+///   `fence` are ignored (the spec mandates this behavior, but `llvm-objdump` doesn't follow it);
+/// - Zicsr instructions and Zicbop hints are treated as unknown and regular instructions
+///   respectively, while `llvm-objdump` recognizes them regardless of disassembly options.
 ///
 /// Returns `None` if `words` is empty.
 pub fn format(words: &[u32]) -> Option<String> {
