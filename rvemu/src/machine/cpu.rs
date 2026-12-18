@@ -67,6 +67,14 @@ fn word(v: Reg) -> Reg {
 // ----------------------------------------------------------------------------
 // cpu
 
+/// A deferred write to an `x*` register.
+struct Wr(RegNo, Reg);
+
+/// A deferred write to `pc`.
+struct PcWr(Reg);
+
+type SideEffects = Result<(Option<Wr>, PcWr), Exception>;
+
 #[derive(Debug, Default)]
 pub struct Cpu {
     /// `x1` through `x31`.
@@ -80,101 +88,128 @@ impl Cpu {
     }
 
     /// Gets the value stored in an `x*` register.
-    ///
-    /// # Panics
-    ///
-    /// If `no` is greater than 31.
-    pub fn get_x(&self, no: u8) -> Reg {
-        match no {
+    pub fn r(&self, no: RegNo) -> Reg {
+        match no.get() {
             0 => 0,
-            1..=31 => self.regs[usize::from(no - 1)],
-            _ => panic!("there are only 32 registers, x0 through x31; tried to access x{no}"),
+            1..=31 => self.regs[usize::from(no.get() - 1)],
+            _ => unreachable!(),
         }
     }
 
     /// Sets the value stored in an `x*` register.
-    ///
-    /// # Panics
-    ///
-    /// If `no` is greater than 31.
-    pub fn set_x(&mut self, no: u8, val: Reg) {
-        match no {
+    pub fn w(&mut self, no: RegNo, val: Reg) {
+        match no.get() {
             0 => {}
-            1..=31 => self.regs[usize::from(no - 1)] = val,
-            _ => panic!("there are only 32 registers, x0 through x31; tried to access x{no}"),
+            1..=31 => self.regs[usize::from(no.get() - 1)] = val,
+            _ => unreachable!(),
         }
     }
 
     /// Gets the value stored in the `pc` register.
-    pub fn get_pc(&self) -> Reg {
+    pub fn r_pc(&self) -> Reg {
         self.pc
     }
 
-    /// Advances `pc` to the next instruction.
-    pub fn next(&mut self) {
-        self.pc = self.pc.wrapping_add(4);
+    /// Sets the value stored in the `pc` register.
+    pub fn w_pc(&mut self, val: Reg) {
+        self.pc = val;
     }
 
+    /// The `pc` of the next instruction.
+    pub fn next(&self) -> Reg {
+        self.pc.wrapping_add(4)
+    }
+
+    /// Runs one instruction.
     pub fn step(&mut self, mem: &mut Memory) -> Result<(), Exception> {
         let instr_word = mem.instr_fetch(self.pc)?;
         let instr = decoder::decode_len4(instr_word).ok_or(Exception {
             code: ExceptionCode::InstrIllegal,
             tval: Reg::from(instr_word),
         })?;
-        match instr {
-            Instr::Lui { rd, imm } => self.w_next(rd, sext(imm)),
-            Instr::Auipc { rd, imm } => self.w_next(rd, self.pc.wrapping_add(sext(imm))),
+        let (wr, pc_wr) = self.instr(mem, instr)?;
+
+        // no exceptions can happen past this point
+        if let Some(wr) = wr {
+            self.w(wr.0, wr.1);
+        }
+        self.w_pc(pc_wr.0);
+
+        Ok(())
+    }
+
+    fn instr(&self, mem: &mut Memory, instr: Instr) -> SideEffects {
+        fn n<T>(_: T) -> Option<Wr> {
+            None
+        }
+        let mut pc_wr = PcWr(self.next());
+        #[expect(clippy::unit_arg)]
+        let wr = match instr {
+            Instr::Lui { rd, imm } => Some(Wr(rd, sext(imm))),
+            Instr::Auipc { rd, imm } => Some(Wr(rd, self.pc.wrapping_add(sext(imm)))),
             Instr::Jal { rd, imm } => {
-                self.w(rd, self.pc.wrapping_add(4));
-                self.jump_rel(imm)?;
+                let wr = Wr(rd, self.next());
+                pc_wr = self.jump_rel(imm)?;
+                Some(wr)
             }
             Instr::Jalr { rd, rs1, imm } => {
                 let v = self.r(rs1);
-                self.w(rd, self.pc.wrapping_add(4));
-                self.jump(v.wrapping_add(sext(imm)) & !1)?;
+                let wr = Wr(rd, self.next());
+                pc_wr = Self::jump(v.wrapping_add(sext(imm)) & !1)?;
+                Some(wr)
             }
-            Instr::Beq { rs1, rs2, imm } => self.branch(self.r(rs1) == self.r(rs2), imm)?,
-            Instr::Bne { rs1, rs2, imm } => self.branch(self.r(rs1) != self.r(rs2), imm)?,
+            Instr::Beq { rs1, rs2, imm } => {
+                n(pc_wr = self.branch(self.r(rs1) == self.r(rs2), imm)?)
+            }
+            Instr::Bne { rs1, rs2, imm } => {
+                n(pc_wr = self.branch(self.r(rs1) != self.r(rs2), imm)?)
+            }
             Instr::Blt { rs1, rs2, imm } => {
-                self.branch(self.r(rs1).cast_signed() < self.r(rs2).cast_signed(), imm)?;
+                n(pc_wr =
+                    self.branch(self.r(rs1).cast_signed() < self.r(rs2).cast_signed(), imm)?)
             }
             Instr::Bge { rs1, rs2, imm } => {
-                self.branch(self.r(rs1).cast_signed() >= self.r(rs2).cast_signed(), imm)?;
+                n(pc_wr =
+                    self.branch(self.r(rs1).cast_signed() >= self.r(rs2).cast_signed(), imm)?)
             }
-            Instr::Bltu { rs1, rs2, imm } => self.branch(self.r(rs1) < self.r(rs2), imm)?,
-            Instr::Bgeu { rs1, rs2, imm } => self.branch(self.r(rs1) >= self.r(rs2), imm)?,
-            Instr::Lb { rd, rs1, imm } => self.load_sext::<u8>(mem, rd, rs1, imm)?,
-            Instr::Lh { rd, rs1, imm } => self.load_sext::<u16>(mem, rd, rs1, imm)?,
-            Instr::Lw { rd, rs1, imm } => self.load_sext::<u32>(mem, rd, rs1, imm)?,
-            Instr::Ld { rd, rs1, imm } => self.load_sext::<u64>(mem, rd, rs1, imm)?,
-            Instr::Lbu { rd, rs1, imm } => self.load_zext::<u8>(mem, rd, rs1, imm)?,
-            Instr::Lhu { rd, rs1, imm } => self.load_zext::<u16>(mem, rd, rs1, imm)?,
-            Instr::Lwu { rd, rs1, imm } => self.load_zext::<u32>(mem, rd, rs1, imm)?,
-            Instr::Sb { rs1, rs2, imm } => self.store::<u8>(mem, rs1, rs2, imm)?,
-            Instr::Sh { rs1, rs2, imm } => self.store::<u16>(mem, rs1, rs2, imm)?,
-            Instr::Sw { rs1, rs2, imm } => self.store::<u32>(mem, rs1, rs2, imm)?,
-            Instr::Sd { rs1, rs2, imm } => self.store::<u64>(mem, rs1, rs2, imm)?,
-            Instr::Addi { rd, rs1, imm } => self.w_next(rd, self.r(rs1).wrapping_add(sext(imm))),
+            Instr::Bltu { rs1, rs2, imm } => {
+                n(pc_wr = self.branch(self.r(rs1) < self.r(rs2), imm)?)
+            }
+            Instr::Bgeu { rs1, rs2, imm } => {
+                n(pc_wr = self.branch(self.r(rs1) >= self.r(rs2), imm)?)
+            }
+            Instr::Lb { rd, rs1, imm } => Some(self.load_sext::<u8>(mem, rd, rs1, imm)?),
+            Instr::Lh { rd, rs1, imm } => Some(self.load_sext::<u16>(mem, rd, rs1, imm)?),
+            Instr::Lw { rd, rs1, imm } => Some(self.load_sext::<u32>(mem, rd, rs1, imm)?),
+            Instr::Ld { rd, rs1, imm } => Some(self.load_sext::<u64>(mem, rd, rs1, imm)?),
+            Instr::Lbu { rd, rs1, imm } => Some(self.load_zext::<u8>(mem, rd, rs1, imm)?),
+            Instr::Lhu { rd, rs1, imm } => Some(self.load_zext::<u16>(mem, rd, rs1, imm)?),
+            Instr::Lwu { rd, rs1, imm } => Some(self.load_zext::<u32>(mem, rd, rs1, imm)?),
+            Instr::Sb { rs1, rs2, imm } => n(self.store::<u8>(mem, rs1, rs2, imm)?),
+            Instr::Sh { rs1, rs2, imm } => n(self.store::<u16>(mem, rs1, rs2, imm)?),
+            Instr::Sw { rs1, rs2, imm } => n(self.store::<u32>(mem, rs1, rs2, imm)?),
+            Instr::Sd { rs1, rs2, imm } => n(self.store::<u64>(mem, rs1, rs2, imm)?),
+            Instr::Addi { rd, rs1, imm } => Some(Wr(rd, self.r(rs1).wrapping_add(sext(imm)))),
             Instr::Addiw { rd, rs1, imm } => {
                 // no need to mask rs1 since 64-bit wrapping addition then masked to the low 32 is
                 // equivalent to 32-bit wrapping addition
-                self.w_next(rd, word(self.r(rs1).wrapping_add(sext(imm))));
+                Some(Wr(rd, word(self.r(rs1).wrapping_add(sext(imm)))))
             }
             Instr::Slti { rd, rs1, imm } => {
                 let v = self.r(rs1).cast_signed() < sext(imm).cast_signed();
-                self.w_next(rd, Reg::from(v));
+                Some(Wr(rd, Reg::from(v)))
             }
-            Instr::Sltiu { rd, rs1, imm } => self.w_next(rd, Reg::from(self.r(rs1) < sext(imm))),
-            Instr::Xori { rd, rs1, imm } => self.w_next(rd, self.r(rs1) ^ sext(imm)),
-            Instr::Ori { rd, rs1, imm } => self.w_next(rd, self.r(rs1) | sext(imm)),
-            Instr::Andi { rd, rs1, imm } => self.w_next(rd, self.r(rs1) & sext(imm)),
-            Instr::Slli { rd, rs1, shamt } => self.w_next(rd, self.r(rs1) << shamt.get()),
+            Instr::Sltiu { rd, rs1, imm } => Some(Wr(rd, Reg::from(self.r(rs1) < sext(imm)))),
+            Instr::Xori { rd, rs1, imm } => Some(Wr(rd, self.r(rs1) ^ sext(imm))),
+            Instr::Ori { rd, rs1, imm } => Some(Wr(rd, self.r(rs1) | sext(imm))),
+            Instr::Andi { rd, rs1, imm } => Some(Wr(rd, self.r(rs1) & sext(imm))),
+            Instr::Slli { rd, rs1, shamt } => Some(Wr(rd, self.r(rs1) << shamt.get())),
             Instr::Slliw { rd, rs1, shamt } => {
                 // no need to mask rs1 since the high 32 bits cannot possibly make it into the low
                 // 32 like they can with srliw
-                self.w_next(rd, word(self.r(rs1) << shamt.get()));
+                Some(Wr(rd, word(self.r(rs1) << shamt.get())))
             }
-            Instr::Srli { rd, rs1, shamt } => self.w_next(rd, self.r(rs1) >> shamt.get()),
+            Instr::Srli { rd, rs1, shamt } => Some(Wr(rd, self.r(rs1) >> shamt.get())),
             Instr::Srliw { rd, rs1, shamt } => {
                 // rs1 needs to be masked, consider rs1=0x0001_ffff_ffff and shamt=1 without masking:
                 //   shifted = 0xffff_ffff
@@ -183,63 +218,62 @@ impl Cpu {
                 //   masked = 0xffff_ffff
                 //   shifted = 0x7fff_ffff
                 //   sign-extended = 0x0000_0000_7fff_ffff
-                self.w_next(rd, word(lo32(self.r(rs1)) >> shamt.get()));
+                Some(Wr(rd, word(lo32(self.r(rs1)) >> shamt.get())))
             }
             Instr::Srai { rd, rs1, shamt } => {
                 let v = (self.r(rs1).cast_signed() >> shamt.get()).cast_unsigned();
-                self.w_next(rd, v);
+                Some(Wr(rd, v))
             }
             Instr::Sraiw { rd, rs1, shamt } => {
                 // rs1 needs to be masked, see the comment on srliw; i32 arithmetic is natural here
                 let lhs = u32::trunc_from(self.r(rs1)).cast_signed();
-                self.w_next(rd, i64::from(lhs >> shamt.get()).cast_unsigned());
+                Some(Wr(rd, i64::from(lhs >> shamt.get()).cast_unsigned()))
             }
-            Instr::Add { rd, rs1, rs2 } => self.w_next(rd, self.r(rs1).wrapping_add(self.r(rs2))),
+            Instr::Add { rd, rs1, rs2 } => Some(Wr(rd, self.r(rs1).wrapping_add(self.r(rs2)))),
             Instr::Addw { rd, rs1, rs2 } => {
                 // no need to mask rs1 or rs2 since 64-bit wrapping addition then masked to the low
                 // 32 is equivalent to 32-bit wrapping addition
-                self.w_next(rd, word(self.r(rs1).wrapping_add(self.r(rs2))));
+                Some(Wr(rd, word(self.r(rs1).wrapping_add(self.r(rs2)))))
             }
-            Instr::Sub { rd, rs1, rs2 } => self.w_next(rd, self.r(rs1).wrapping_sub(self.r(rs2))),
+            Instr::Sub { rd, rs1, rs2 } => Some(Wr(rd, self.r(rs1).wrapping_sub(self.r(rs2)))),
             Instr::Subw { rd, rs1, rs2 } => {
                 // no need to mask rs1 or rs2 since 64-bit wrapping subtraction then masked to the
                 // low 32 is equivalent to 32-bit wrapping subtracttion
-                self.w_next(rd, word(self.r(rs1).wrapping_sub(self.r(rs2))));
+                Some(Wr(rd, word(self.r(rs1).wrapping_sub(self.r(rs2)))))
             }
-            Instr::Sll { rd, rs1, rs2 } => {
-                self.w_next(rd, self.r(rs1) << (self.r(rs2) & 0b0011_1111));
-            }
+            Instr::Sll { rd, rs1, rs2 } => Some(Wr(rd, self.r(rs1) << (self.r(rs2) & 0b0011_1111))),
             Instr::Sllw { rd, rs1, rs2 } => {
                 // no need to mask rs1 since the high 32 bits cannot possibly make it into the low
                 // 32 like they can with srlw
-                self.w_next(rd, word(self.r(rs1) << (self.r(rs2) & 0b0001_1111)));
+                Some(Wr(rd, word(self.r(rs1) << (self.r(rs2) & 0b0001_1111))))
             }
             Instr::Slt { rd, rs1, rs2 } => {
                 let v = self.r(rs1).cast_signed() < self.r(rs2).cast_signed();
-                self.w_next(rd, Reg::from(v));
+                Some(Wr(rd, Reg::from(v)))
             }
-            Instr::Sltu { rd, rs1, rs2 } => self.w_next(rd, Reg::from(self.r(rs1) < self.r(rs2))),
-            Instr::Xor { rd, rs1, rs2 } => self.w_next(rd, self.r(rs1) ^ self.r(rs2)),
-            Instr::Srl { rd, rs1, rs2 } => {
-                self.w_next(rd, self.r(rs1) >> (self.r(rs2) & 0b0011_1111));
-            }
+            Instr::Sltu { rd, rs1, rs2 } => Some(Wr(rd, Reg::from(self.r(rs1) < self.r(rs2)))),
+            Instr::Xor { rd, rs1, rs2 } => Some(Wr(rd, self.r(rs1) ^ self.r(rs2))),
+            Instr::Srl { rd, rs1, rs2 } => Some(Wr(rd, self.r(rs1) >> (self.r(rs2) & 0b0011_1111))),
             Instr::Srlw { rd, rs1, rs2 } => {
                 // rs1 needs to be masked, see the comment at srliw
-                self.w_next(rd, word(lo32(self.r(rs1)) >> (self.r(rs2) & 0b0001_1111)));
+                Some(Wr(
+                    rd,
+                    word(lo32(self.r(rs1)) >> (self.r(rs2) & 0b0001_1111)),
+                ))
             }
             Instr::Sra { rd, rs1, rs2 } => {
                 let v = (self.r(rs1).cast_signed() >> (self.r(rs2) & 0b0011_1111)).cast_unsigned();
-                self.w_next(rd, v);
+                Some(Wr(rd, v))
             }
             Instr::Sraw { rd, rs1, rs2 } => {
                 // use i32 arithmetic to sign-extend
                 let lhs = u32::trunc_from(self.r(rs1)).cast_signed();
                 let rhs = self.r(rs2) & 0b0001_1111;
-                self.w_next(rd, i64::from(lhs >> rhs).cast_unsigned());
+                Some(Wr(rd, i64::from(lhs >> rhs).cast_unsigned()))
             }
-            Instr::Or { rd, rs1, rs2 } => self.w_next(rd, self.r(rs1) | self.r(rs2)),
-            Instr::And { rd, rs1, rs2 } => self.w_next(rd, self.r(rs1) & self.r(rs2)),
-            Instr::Fence { .. } => {} // no-op on a single hart with no dma/mmio
+            Instr::Or { rd, rs1, rs2 } => Some(Wr(rd, self.r(rs1) | self.r(rs2))),
+            Instr::And { rd, rs1, rs2 } => Some(Wr(rd, self.r(rs1) & self.r(rs2))),
+            Instr::Fence { .. } => None, // no-op on a single hart with no dma/mmio
             Instr::Ecall => {
                 return Err(Exception {
                     code: ExceptionCode::EcallUMode,
@@ -252,32 +286,32 @@ impl Cpu {
                     tval: self.pc,
                 });
             }
-            Instr::Mul { rd, rs1, rs2 } => self.w_next(rd, self.r(rs1).wrapping_mul(self.r(rs2))),
+            Instr::Mul { rd, rs1, rs2 } => Some(Wr(rd, self.r(rs1).wrapping_mul(self.r(rs2)))),
             Instr::Mulh { rd, rs1, rs2 } => {
                 let x = i128::from(self.r(rs1).cast_signed());
                 let y = i128::from(self.r(rs2).cast_signed());
-                self.w_next(rd, Reg::fit_from((x * y).cast_unsigned() >> 64));
+                Some(Wr(rd, Reg::fit_from((x * y).cast_unsigned() >> 64)))
             }
             Instr::Mulw { rd, rs1, rs2 } => {
                 let x = lo32(self.r(rs1));
                 let y = lo32(self.r(rs2));
-                self.w_next(rd, word(x.wrapping_mul(y)));
+                Some(Wr(rd, word(x.wrapping_mul(y))))
             }
             Instr::Mulhu { rd, rs1, rs2 } => {
-                self.w_next(rd, self.r(rs1).carrying_mul(self.r(rs2), 0).1);
+                Some(Wr(rd, self.r(rs1).carrying_mul(self.r(rs2), 0).1))
             }
             Instr::Mulhsu { rd, rs1, rs2 } => {
                 let x = i128::from(self.r(rs1).cast_signed());
                 let y = i128::from(self.r(rs2));
-                self.w_next(rd, Reg::fit_from((x * y).cast_unsigned() >> 64));
+                Some(Wr(rd, Reg::fit_from((x * y).cast_unsigned() >> 64)))
             }
             Instr::Div { rd, rs1, rs2 } => {
                 let lhs = self.r(rs1).cast_signed();
                 let rhs = self.r(rs2).cast_signed();
                 if rhs == 0 {
-                    self.w_next(rd, Reg::MAX);
+                    Some(Wr(rd, Reg::MAX))
                 } else {
-                    self.w_next(rd, lhs.wrapping_div(rhs).cast_unsigned());
+                    Some(Wr(rd, lhs.wrapping_div(rhs).cast_unsigned()))
                 }
             }
             Instr::Divw { rd, rs1, rs2 } => {
@@ -286,18 +320,18 @@ impl Cpu {
                 let lhs = u32::trunc_from(self.r(rs1)).cast_signed();
                 let rhs = u32::trunc_from(self.r(rs2)).cast_signed();
                 if rhs == 0 {
-                    self.w_next(rd, Reg::MAX);
+                    Some(Wr(rd, Reg::MAX))
                 } else {
-                    self.w_next(rd, i64::from(lhs.wrapping_div(rhs)).cast_unsigned());
+                    Some(Wr(rd, i64::from(lhs.wrapping_div(rhs)).cast_unsigned()))
                 }
             }
             Instr::Divu { rd, rs1, rs2 } => {
                 let lhs = self.r(rs1);
                 let rhs = self.r(rs2);
                 if rhs == 0 {
-                    self.w_next(rd, Reg::MAX);
+                    Some(Wr(rd, Reg::MAX))
                 } else {
-                    self.w_next(rd, lhs.wrapping_div(rhs));
+                    Some(Wr(rd, lhs.wrapping_div(rhs)))
                 }
             }
             Instr::Divuw { rd, rs1, rs2 } => {
@@ -305,16 +339,16 @@ impl Cpu {
                 let lhs = lo32(self.r(rs1));
                 let rhs = lo32(self.r(rs2));
                 if rhs == 0 {
-                    self.w_next(rd, Reg::MAX);
+                    Some(Wr(rd, Reg::MAX))
                 } else {
-                    self.w_next(rd, word(lhs.wrapping_div(rhs)));
+                    Some(Wr(rd, word(lhs.wrapping_div(rhs))))
                 }
             }
             Instr::Rem { rd, rs1, rs2 } => {
                 let lhs = self.r(rs1).cast_signed();
                 let rhs = self.r(rs2).cast_signed();
                 let v = if rhs == 0 { lhs } else { lhs.wrapping_rem(rhs) };
-                self.w_next(rd, v.cast_unsigned());
+                Some(Wr(rd, v.cast_unsigned()))
             }
             Instr::Remw { rd, rs1, rs2 } => {
                 // rs1/rs2 need to be masked since the upper 32 bits affect the result; i32
@@ -322,102 +356,74 @@ impl Cpu {
                 let lhs = u32::trunc_from(self.r(rs1)).cast_signed();
                 let rhs = u32::trunc_from(self.r(rs2)).cast_signed();
                 let v = if rhs == 0 { lhs } else { lhs.wrapping_rem(rhs) };
-                self.w_next(rd, i64::from(v).cast_unsigned());
+                Some(Wr(rd, i64::from(v).cast_unsigned()))
             }
             Instr::Remu { rd, rs1, rs2 } => {
                 let lhs = self.r(rs1);
                 let rhs = self.r(rs2);
                 let v = if rhs == 0 { lhs } else { lhs.wrapping_rem(rhs) };
-                self.w_next(rd, v);
+                Some(Wr(rd, v))
             }
             Instr::Remuw { rd, rs1, rs2 } => {
                 // rs1/rs2 need to be masked since the upper 32 bits affect the result
                 let lhs = lo32(self.r(rs1));
                 let rhs = lo32(self.r(rs2));
                 let v = if rhs == 0 { lhs } else { lhs.wrapping_rem(rhs) };
-                self.w_next(rd, word(v));
+                Some(Wr(rd, word(v)))
             }
-        }
-        Ok(())
+        };
+        Ok((wr, pc_wr))
     }
 
-    fn r(&self, no: RegNo) -> Reg {
-        match no.get() {
-            0 => 0,
-            1..=31 => self.regs[usize::from(no.get() - 1)],
-            _ => unreachable!(),
-        }
-    }
-
-    fn w(&mut self, no: RegNo, val: Reg) {
-        match no.get() {
-            0 => {}
-            1..=31 => self.regs[usize::from(no.get() - 1)] = val,
-            _ => unreachable!(),
-        }
-    }
-
-    /// [`Cpu::w`] followed by [`Cpu::next`], in one call.
-    fn w_next(&mut self, no: RegNo, val: Reg) {
-        self.w(no, val);
-        self.next();
-    }
-
-    fn jump(&mut self, pc: Reg) -> Result<(), Exception> {
+    fn jump(pc: Reg) -> Result<PcWr, Exception> {
         if pc & 0b11 != 0 {
             Err(Exception {
                 code: ExceptionCode::InstrMisaligned,
                 tval: pc,
             })
         } else {
-            self.pc = pc;
-            Ok(())
+            Ok(PcWr(pc))
         }
     }
 
-    fn jump_rel(&mut self, offset: Imm) -> Result<(), Exception> {
-        self.jump(self.pc.wrapping_add(sext(offset)))
+    fn jump_rel(&self, offset: Imm) -> Result<PcWr, Exception> {
+        Self::jump(self.pc.wrapping_add(sext(offset)))
     }
 
-    fn branch(&mut self, condition: bool, offset: Imm) -> Result<(), Exception> {
+    fn branch(&self, condition: bool, offset: Imm) -> Result<PcWr, Exception> {
         if condition {
             self.jump_rel(offset)
         } else {
-            self.next();
-            Ok(())
+            Ok(PcWr(self.next()))
         }
     }
 
     fn load_sext<T: ReadWriteLe + Sext>(
-        &mut self,
+        &self,
         mem: &Memory,
         rd: RegNo,
         rs1: RegNo,
         imm: Imm,
-    ) -> Result<(), Exception> {
+    ) -> Result<Wr, Exception> {
         let addr = self.r(rs1).wrapping_add(sext(imm));
         let v = mem.load::<T>(addr)?;
-        self.w(rd, sext(v));
-        self.next();
-        Ok(())
+        Ok(Wr(rd, sext(v)))
     }
 
     fn load_zext<T: ReadWriteLe + Into<Reg>>(
-        &mut self,
+        &self,
         mem: &Memory,
         rd: RegNo,
         rs1: RegNo,
         imm: Imm,
-    ) -> Result<(), Exception> {
+    ) -> Result<Wr, Exception> {
         let addr = self.r(rs1).wrapping_add(sext(imm));
         let v = mem.load::<T>(addr)?;
-        self.w(rd, v.into());
-        self.next();
-        Ok(())
+        Ok(Wr(rd, v.into()))
     }
 
     fn store<T: ReadWriteLe + TruncFrom<Reg>>(
-        &mut self,
+        &self,
         mem: &mut Memory,
         rs1: RegNo,
         rs2: RegNo,
@@ -425,9 +431,7 @@ impl Cpu {
     ) -> Result<(), Exception> {
         let addr = self.r(rs1).wrapping_add(sext(imm));
         let v = T::trunc_from(self.r(rs2));
-        mem.store::<T>(addr, v)?;
-        self.next();
-        Ok(())
+        mem.store::<T>(addr, v)
     }
 }
 
@@ -441,6 +445,13 @@ impl Cpu {
 /// If `bytes` is larger than 65536 bytes, on an I/O error when printing to stdout, or if an `ecall`
 /// with x17 not equal to either 0 or 1 is performed.
 pub fn run(bytes: &[u8]) -> Result<u8, (Exception, Reg)> {
+    fn x(no: u8) -> RegNo {
+        match RegNo::new(no) {
+            Some(r) => r,
+            None => unreachable!(),
+        }
+    }
+
     assert!(bytes.len() <= 65536, "code bytes too large");
     let Some(mut code_region) = MemRegion::new(0x7000_0000, 65536, MemPerms::Rx) else {
         unreachable!()
@@ -457,12 +468,12 @@ pub fn run(bytes: &[u8]) -> Result<u8, (Exception, Reg)> {
     loop {
         if let Err(ex) = cpu.step(&mut mem) {
             if ex.code == ExceptionCode::EcallUMode {
-                match cpu.get_x(17) {
-                    0 => break Ok(u8::trunc_from(cpu.get_x(10))),
+                match cpu.r(x(17)) {
+                    0 => break Ok(u8::trunc_from(cpu.r(x(10)))),
                     1 => {
                         let bytes = mem
-                            .read_bytes(cpu.get_x(10), usize::fit_from(cpu.get_x(11)))
-                            .map_err(|e| (e, cpu.get_pc()))?;
+                            .read_bytes(cpu.r(x(10)), usize::fit_from(cpu.r(x(11))))
+                            .map_err(|e| (e, cpu.r_pc()))?;
                         if let Err(e) = std::io::stdout().write_all(&bytes) {
                             panic!("io error when printing to stdout: {e}");
                         }
@@ -471,7 +482,7 @@ pub fn run(bytes: &[u8]) -> Result<u8, (Exception, Reg)> {
                     no => panic!("unknown ecall: {no}"),
                 }
             } else {
-                break Err((ex, cpu.get_pc()));
+                break Err((ex, cpu.r_pc()));
             }
         }
     }

@@ -6,15 +6,21 @@
 use std::fmt::Display;
 
 use crate::uint::fit::FitFrom;
+use crate::uint::trunc::TruncInto;
 
 /// A register number, in [0, 31], i.e. with its top 3 bits clear.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RegNo(u8);
 
 impl RegNo {
+    /// Creates a new [`RegNo`] if `value` is in [0, 31].
+    pub fn new(value: u8) -> Option<Self> {
+        (value < 32).then(|| Self(value))
+    }
+
     /// Creates a new [`RegNo`] by masking `value` to only its low 5 bits.
-    pub fn masked(value: u32) -> Self {
-        Self(u8::fit_from(value & 0b0001_1111))
+    pub fn masked<T: TruncInto<u8>>(value: T) -> Self {
+        Self(value.trunc_into() & 0b0001_1111)
     }
 
     pub const fn get(self) -> u8 {
@@ -60,8 +66,8 @@ pub struct Shamt6(u8);
 
 impl Shamt6 {
     /// Creates a new [`Shamt6`] by masking `value` to only its low 6 bits.
-    pub fn masked(value: u32) -> Self {
-        Self(u8::fit_from(value & 0b0011_1111))
+    pub fn masked<T: TruncInto<u8>>(value: T) -> Self {
+        Self(value.trunc_into() & 0b0011_1111)
     }
 
     pub const fn get(self) -> u8 {
@@ -81,8 +87,8 @@ pub struct Shamt5(u8);
 
 impl Shamt5 {
     /// Creates a new [`Shamt5`] by masking `value` to only its low 5 bits.
-    pub fn masked(value: u32) -> Self {
-        Self(u8::fit_from(value & 0b0001_1111))
+    pub fn masked<T: TruncInto<u8>>(value: T) -> Self {
+        Self(value.trunc_into() & 0b0001_1111)
     }
 
     pub const fn get(self) -> u8 {
