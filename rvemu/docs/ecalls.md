@@ -1,6 +1,6 @@
 (NOTE: these are not actually implemented yet, this is for future reference. The C extension is planned first, then the ELF loader, then these `ecall`s, then the A extension.)
 
-Four `ecall`s are available, following a calling convention similar to that of Linux syscalls. A program using only them is intended to be runnable on both a Linux guest and in the emulator without requiring code changes.
+Four `ecall`s are available, following a calling convention similar to that of Linux syscalls. A program runnable on the emulator is intended to also be runnable on a Linux guest without requiring changes to the code.
 
 # 1. ABI
 
@@ -19,7 +19,7 @@ On failure, a call returns a negative integer corresponding to an *errno value*.
 | `EBADF`  | -9            | bad file descriptor; only stdin/stdout/stderr are supported                                                |
 | `EFAULT` | -14           | an input address is unaligned, or memory it represents is not fully mapped with the required permission(s) |
 | `EINVAL` | -22           | invalid argument; for example, a nanosecond field greater than 999_999_999                                 |
-| `EIO`    | -5            | I/O error                                                                                                  |
+| `EIO`    | -5            | any host I/O error                                                                                         |
 | `ENOSYS` | -38           | unknown call number                                                                                        |
 
 # 3. Call listing
@@ -48,12 +48,12 @@ The file descriptor at `a0` must be 0, to read from stdin; other file descriptor
 
 If `a2` is 0, the call immediately succeeds, having read 0 bytes, and as such written nothing.
 
-On success, the call returns the signed number of bytes read (and, as such, written to the buffer), which may be 0 on end of input.
+On success, the call returns the signed number of bytes read (and, as such, written to the buffer), which may be 0 on end of input, and may be less than `a2`.
 
-The following errno values are possible on error:
-- `EBADF`
-- `EFAULT`
-- `EIO`
+The following errno values are possible on error, in decreasing priority:
+1. `EBADF`
+2. `EFAULT`
+3. `EIO`
 
 ## 3.3. `write`
 
@@ -68,12 +68,12 @@ The file descriptor at `a0` must be 1 or 2, to write to stdout or stderr respect
 
 If `a2` is 0, the call immediately succeeds, having written 0 bytes.
 
-On success, the call returns the signed number of bytes written.
+On success, the call returns the signed number of bytes written, always equal to `a2`.
 
-The following errno values are possible on error:
-- `EBADF`
-- `EFAULT`
-- `EIO`
+The following errno values are possible on error, in decreasing priority:
+1. `EBADF`
+2. `EFAULT`
+3. `EIO`
 
 ## 3.4. `nanosleep`
 
@@ -88,7 +88,7 @@ A `timespec` structure is laid out as follows:
 
 | Byte offset | Byte size | Type                  | Name      | Description                               |
 | ----------- | --------- | --------------------- | --------- | ----------------------------------------- |
-| 0           | 8         | 64-bit signed integer | `tv_sec`  | whole seconds (must be positive)          |
+| 0           | 8         | 64-bit signed integer | `tv_sec`  | whole seconds (must be non-negative)      |
 | 8           | 8         | 64-bit signed integer | `tv_nsec` | nanoseconds (must be in [0, 999_999_999]) |
 
 A `timespec` structure has a minimum alignment of 8 bytes.
@@ -104,6 +104,6 @@ A `timespec` structure has a minimum alignment of 8 bytes.
 
 On success, execution is paused for at least the amount of time described by `a0`, returning 0.
 
-The following errno values are possible on error:
-- `EFAULT`
-- `EINVAL`
+The following errno values are possible on error, in decreasing priority:
+1. `EFAULT`
+2. `EINVAL`

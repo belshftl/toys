@@ -15,7 +15,7 @@ pub struct RegNo(u8);
 impl RegNo {
     /// Creates a new [`RegNo`] if `value` is in [0, 31].
     pub fn new(value: u8) -> Option<Self> {
-        (value < 32).then(|| Self(value))
+        (value < 32).then_some(Self(value))
     }
 
     /// Creates a new [`RegNo`] by masking `value` to only its low 5 bits.
