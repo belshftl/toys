@@ -6,8 +6,9 @@
 
 use std::fmt::{Display, Write};
 
-use super::decoder::decode_len4;
-use crate::instr::{Imm, Instr};
+use super::decoder::{decode_len2, decode_len4, instr_len, split_instrs};
+use crate::instr::{CInstr, Imm, Instr, RegNo};
+use crate::uint::fit::FitFrom;
 
 /// Wrapper struct providing a [`Display`] for an [`Imm`] of a U-type.
 struct UTypeImm(pub Imm);
@@ -49,13 +50,13 @@ impl Display for Iorw {
     }
 }
 
+fn target(pc: u64, imm: Imm) -> u64 {
+    pc.wrapping_add_signed(i64::from(imm.get()))
+}
+
 /// Formats one instruction into something like `addi x0, x0, 0x0`. `pc` is used to mimic how
 /// objdump prints branch/jump targets as absolute `pc` numbers.
 fn format_instr(instr: Instr, pc: u64, w: &mut impl Write) -> std::fmt::Result {
-    fn target(pc: u64, imm: Imm) -> u64 {
-        pc.wrapping_add_signed(i64::from(imm.get()))
-    }
-
     match instr {
         Instr::Lui { rd, imm } => write!(w, "lui {rd}, {}", UTypeImm(imm)),
         Instr::Auipc { rd, imm } => write!(w, "auipc {rd}, {}", UTypeImm(imm)),
@@ -129,8 +130,53 @@ fn format_instr(instr: Instr, pc: u64, w: &mut impl Write) -> std::fmt::Result {
     }
 }
 
-/// Formats a sequence of instruction words into a string, assuming the first one is at `pc=0`. The
-/// format is similar to LLVM objdump with `-M no-aliases,numeric`, but not identical; notably:
+/// Formats one compressed instruction into something like `c.addi x2, -0x10`. `pc` is used the same
+/// way as in [`format_instr`].
+fn format_cinstr(instr: CInstr, pc: u64, w: &mut impl Write) -> std::fmt::Result {
+    let sp = RegNo::X2;
+    match instr {
+        CInstr::Addi4spn { rd, imm } => write!(w, "c.addi4spn {rd}, {sp}, {imm}"),
+        CInstr::Lw { rd, rs1, imm } => write!(w, "c.lw {rd}, {imm}({rs1})"),
+        CInstr::Ld { rd, rs1, imm } => write!(w, "c.ld {rd}, {imm}({rs1})"),
+        CInstr::Sw { rs1, rs2, imm } => write!(w, "c.sw {rs2}, {imm}({rs1})"),
+        CInstr::Sd { rs1, rs2, imm } => write!(w, "c.sd {rs2}, {imm}({rs1})"),
+        CInstr::Nop { imm } if imm.get() == 0 => write!(w, "c.nop"),
+        CInstr::Nop { imm } => write!(w, "c.nop {imm}"),
+        CInstr::Addi { rd_rs1, imm } => write!(w, "c.addi {rd_rs1}, {imm}"),
+        CInstr::Addiw { rd_rs1, imm } => write!(w, "c.addiw {rd_rs1}, {imm}"),
+        CInstr::Li { rd, imm } => write!(w, "c.li {rd}, {imm}"),
+        CInstr::Addi16sp { imm } => write!(w, "c.addi16sp {sp}, {imm}"),
+        CInstr::Lui { rd, imm } => write!(w, "c.lui {rd}, {}", UTypeImm(imm)),
+        CInstr::Srli { rd_rs1, shamt } => write!(w, "c.srli {rd_rs1}, {shamt}"),
+        CInstr::Srai { rd_rs1, shamt } => write!(w, "c.srai {rd_rs1}, {shamt}"),
+        CInstr::Andi { rd_rs1, imm } => write!(w, "c.andi {rd_rs1}, {imm}"),
+        CInstr::Sub { rd_rs1, rs2 } => write!(w, "c.sub {rd_rs1}, {rs2}"),
+        CInstr::Xor { rd_rs1, rs2 } => write!(w, "c.xor {rd_rs1}, {rs2}"),
+        CInstr::Or { rd_rs1, rs2 } => write!(w, "c.or {rd_rs1}, {rs2}"),
+        CInstr::And { rd_rs1, rs2 } => write!(w, "c.and {rd_rs1}, {rs2}"),
+        CInstr::Subw { rd_rs1, rs2 } => write!(w, "c.subw {rd_rs1}, {rs2}"),
+        CInstr::Addw { rd_rs1, rs2 } => write!(w, "c.addw {rd_rs1}, {rs2}"),
+        CInstr::J { imm } => write!(w, "c.j {:#x}", target(pc, imm)),
+        CInstr::Beqz { rs1, imm } => write!(w, "c.beqz {rs1}, {:#x}", target(pc, imm)),
+        CInstr::Bnez { rs1, imm } => write!(w, "c.bnez {rs1}, {:#x}", target(pc, imm)),
+        CInstr::Slli { rd_rs1, shamt } => write!(w, "c.slli {rd_rs1}, {shamt}"),
+        CInstr::Lwsp { rd, imm } => write!(w, "c.lwsp {rd}, {imm}({sp})"),
+        CInstr::Ldsp { rd, imm } => write!(w, "c.ldsp {rd}, {imm}({sp})"),
+        CInstr::Jr { rs1 } => write!(w, "c.jr {rs1}"),
+        CInstr::Mv { rd, rs2 } => write!(w, "c.mv {rd}, {rs2}"),
+        CInstr::Ebreak => write!(w, "c.ebreak"),
+        CInstr::Jalr { rs1 } => write!(w, "c.jalr {rs1}"),
+        CInstr::Add { rd_rs1, rs2 } => write!(w, "c.add {rd_rs1}, {rs2}"),
+        CInstr::Swsp { rs2, imm } => write!(w, "c.swsp {rs2}, {imm}({sp})"),
+        CInstr::Sdsp { rs2, imm } => write!(w, "c.sdsp {rs2}, {imm}({sp})"),
+    }
+}
+
+/// Formats a sequence of instruction parcels into a string, assuming the first parcel is at `pc=0`.
+/// Parcels are in memory order, so a 32-bit instruction has the low half first (holding the length
+/// bits), then the high half following it.
+///
+/// The format is similar to LLVM objdump with `-M no-aliases,numeric`, but not identical; notably:
 /// - there are no symbol headers/suffixes, though jump targets still print as absolute `pc` numbers
 ///   like in `llvm-objdump`;
 /// - the kind/amount of whitespace between columns differs;
@@ -138,10 +184,13 @@ fn format_instr(instr: Instr, pc: u64, w: &mut impl Write) -> std::fmt::Result {
 ///   and `pred`/`succ` not equal to `0011` i.e. `rw`) is treated as `fm=0000`, and `rd`/`rs1` on a
 ///   `fence` are ignored (the spec mandates this behavior, but `llvm-objdump` doesn't follow it);
 /// - Zicsr instructions and Zicbop hints are treated as unknown and regular instructions
-///   respectively, while `llvm-objdump` recognizes them regardless of disassembly options.
+///   respectively, while `llvm-objdump` recognizes them regardless of disassembly options;
+/// - a parcel of all 0s is printed as any other unknown 16-bit instruction, whereas `llvm-objdump`
+///   prints that specifically as `c.unimp`;
+/// - differences for instructions longer than 32 bits haven't been tested yet.
 ///
 /// Returns `None` if `words` is empty.
-pub fn format(words: &[u32]) -> Option<String> {
+pub fn format(parcels: &[u16]) -> Option<String> {
     #[track_caller]
     fn chk(r: std::fmt::Result) {
         match r {
@@ -150,26 +199,42 @@ pub fn format(words: &[u32]) -> Option<String> {
         }
     }
 
-    if words.is_empty() {
+    if parcels.is_empty() {
         return None;
     }
 
-    let mut out = String::with_capacity(words.len().saturating_mul(48));
-    let mut pc = 0;
-    // `words.len() * 4` can't overflow since the size of one element is 4
-    let Ok(pc_max_digits) = usize::try_from((words.len() * 4).ilog2() / 4 + 1) else {
-        // `ilog2(n * 4) / 4 + 1 <= n` for every positive integer `n`
+    let mut out = String::with_capacity(parcels.len().saturating_mul(48));
+    // `parcels.len() * 2` can't overflow since the size of one element is 2
+    let Ok(pc_max_digits) = usize::try_from((parcels.len() * 2).ilog2() / 4 + 1) else {
+        // `ilog2(n * 2) / 4 + 1 <= n` for every positive integer `n`
         unreachable!()
     };
 
-    for (raw, dec) in words.iter().map(|&w| (w, decode_len4(w))) {
-        chk(write!(out, "  {pc:>pc_max_digits$x}: {raw:08x}        "));
-        match dec {
-            Some(instr) => chk(format_instr(instr, pc, &mut out)),
-            _ => out.push_str("<unknown>"),
+    let mut pc = 0;
+    for instr in split_instrs(parcels) {
+        chk(write!(out, "  {pc:>pc_max_digits$x}: "));
+        for p in instr.iter().rev() {
+            chk(write!(out, "{p:04x}"));
+        }
+        let pad = 16usize.saturating_sub(instr.len() * 4).max(1);
+        chk(write!(out, "{:pad$}", ""));
+
+        let r = match *instr {
+            [p] => decode_len2(p).map(|c| format_cinstr(c, pc, &mut out)),
+            [lo, hi] if instr_len(lo) == Some(2) => {
+                decode_len4(u32::from(lo) | (u32::from(hi) << 16))
+                    .map(|i| format_instr(i, pc, &mut out))
+            }
+            _ => None,
+        };
+        match r {
+            Some(r) => chk(r),
+            None => out.push_str("<unknown>"),
         }
         out.push('\n');
-        pc += 4;
+
+        // each item holds at most 11 parcels
+        pc += 2 * u64::fit_from(instr.len());
     }
 
     Some(out)

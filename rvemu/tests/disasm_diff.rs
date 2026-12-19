@@ -1,13 +1,13 @@
 // SPDX-FileCopyrightText: 2026 belshftl
 // SPDX-License-Identifier: MIT
 
-//! Diffs [`rvemu::disasm::disasm`]'s output against `llvm-objdump`, accounting for some differences
+//! Diffs [`rvemu::decode::fmt`]'s output against `llvm-objdump`, accounting for some differences
 //! between the two.
 //!
 //! Ignored by default, as all the tests need `llvm-objcopy` and `llvm-objdump` installed. If
 //! they're not in `$PATH`, you can set the `RVEMU_TESTS_LLVM_ROOT` environment variable to the
 //! directory the `llvm-objcopy` and `llvm-objdump` binaries are in. `RVEMU_TESTS_SEED` can be set
-//! to set the RNG seed used by [`random_words`].
+//! to set the RNG seed used by [`len4_random`].
 //!
 //! Older versions of `llvm-objdump` seem to format their output differently, which may break this
 //! test. It was written against LLVM version 23.1.6.
@@ -19,23 +19,23 @@ use std::iter::repeat_with;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
-const fn decode_le_words<const N: usize>(b: &[u8]) -> [u32; N] {
+const fn decode_le_parcels<const N: usize>(b: &[u8]) -> [u16; N] {
     assert!(
-        b.len() == N * 4,
-        "test words byte length must be a multiple of 4"
+        b.len() == N * 2,
+        "test parcels byte length must be a multiple of 2"
     );
-    let mut out = [0u32; N];
+    let mut out = [0u16; N];
     let mut i = 0;
     while i < N {
-        let j = i * 4;
-        out[i] = u32::from_le_bytes([b[j], b[j + 1], b[j + 2], b[j + 3]]);
+        let j = i * 2;
+        out[i] = u16::from_le_bytes([b[j], b[j + 1]]);
         i += 1;
     }
     out
 }
 
 static DUMPED_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\s+(?<pc>[0-9a-f]+):\s+(?<word>[0-9a-f]{8})\s+(?<instr><unknown>|[a-z.]+)(?:\s+(?<operands>[\sa-z0-9()+\-,]+?))?(?:\s+<[^>]*>)?$").expect("regex should be correct")
+    Regex::new(r"^\s+(?<pc>[0-9a-f]+):\s+(?<dump>(?:[0-9a-f]{4}){1,2})\s+(?<instr><unknown>|[a-z0-9.]+)(?:\s+(?<operands>[\sa-z0-9()+\-,]+?))?(?:\s+<[^>]*>)?$").expect("regex should be correct")
 });
 
 // duct prepends `./` to `Path` program names, but keeps `OsStr`/`&str` ones unchanged
@@ -61,9 +61,9 @@ fn llvm_tool_path(name: &'static str) -> ToolPath {
     }
 }
 
-fn llvm_objdump(words: &[u32]) -> String {
-    assert_ne!(words, [], "words to dump should be non-empty");
-    let le_bytes: Vec<u8> = words.iter().flat_map(|&w| w.to_le_bytes()).collect();
+fn llvm_objdump(parcels: &[u16]) -> String {
+    assert_ne!(parcels, [], "parcels to dump should be non-empty");
+    let le_bytes: Vec<u8> = parcels.iter().flat_map(|&w| w.to_le_bytes()).collect();
     cmd!(
         llvm_tool_path("llvm-objcopy"),
         "-I",
@@ -79,7 +79,7 @@ fn llvm_objdump(words: &[u32]) -> String {
         llvm_tool_path("llvm-objdump"),
         "-d",
         "--triple=riscv64",
-        "--mattr=+m",
+        "--mattr=+m,+c",
         "-M",
         "no-aliases,numeric",
         "-",
@@ -89,14 +89,14 @@ fn llvm_objdump(words: &[u32]) -> String {
     .expect("should've successfully spawned llvm-objcopy/llvm-objdump")
 }
 
-fn format(words: &[u32]) -> String {
-    rvemu::decode::fmt::format(words).expect("words to dump should be non-empty")
+fn format(parcels: &[u16]) -> String {
+    rvemu::decode::fmt::format(parcels).expect("parcels to dump should be non-empty")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DumpedLine<'a> {
     pub pc: &'a str,
-    pub word: &'a str,
+    pub dump: &'a str,
     pub instr: &'a str,
     pub operands: &'a str,
 }
@@ -110,9 +110,9 @@ fn parse_dump(dump: &str) -> Vec<DumpedLine<'_>> {
                     .name("pc")
                     .expect("regex should've matched a 'pc' capture group")
                     .as_str(),
-                word: caps
-                    .name("word")
-                    .expect("regex should've matched a 'word' capture group")
+                dump: caps
+                    .name("dump")
+                    .expect("regex should've matched a 'dump' capture group")
                     .as_str(),
                 instr: caps
                     .name("instr")
@@ -125,31 +125,33 @@ fn parse_dump(dump: &str) -> Vec<DumpedLine<'_>> {
     result
 }
 
-fn run_diff(words: &[u32]) {
-    let llvm = llvm_objdump(words);
+fn run_diff(parcels: &[u16]) {
+    let instr_count = rvemu::decode::decoder::split_instrs(parcels).count();
+
+    let llvm = llvm_objdump(parcels);
     let llvm_parsed = parse_dump(&llvm);
 
-    let fmt = format(words);
+    let fmt = format(parcels);
     let fmt_parsed = parse_dump(&fmt);
 
     assert_eq!(
         llvm_parsed.len(),
-        words.len(),
+        instr_count,
         "parsed only {} dumped instructions from llvm-objdump output, compared to the {} given to it; maybe the installed llvm-objdump version formats output differently?",
         llvm_parsed.len(),
-        words.len()
+        instr_count,
     );
     assert_eq!(
         fmt_parsed.len(),
-        words.len(),
+        instr_count,
         "fmt only printed {} instructions of the {} given to it",
         fmt_parsed.len(),
-        words.len()
+        instr_count,
     );
 
     for (l, f) in llvm_parsed.iter().zip(fmt_parsed.iter()) {
-        let ls = format!("{}: {}    {} {}", l.pc, l.word, l.instr, l.operands);
-        let fs = format!("{}: {}    {} {}", f.pc, f.word, f.instr, f.operands);
+        let ls = format!("{}: {}    {} {}", l.pc, l.dump, l.instr, l.operands);
+        let fs = format!("{}: {}    {} {}", f.pc, f.dump, f.instr, f.operands);
         println!("{ls:<55} | {fs:<55}");
         assert_eq!(l, f);
     }
@@ -157,15 +159,15 @@ fn run_diff(words: &[u32]) {
 
 #[test]
 #[ignore = "requires llvm-objcopy and llvm-objdump installed"]
-fn coverage() {
-    const BYTES: &[u8] = include_bytes!("fixtures/coverage.bin");
-    const WORDS: [u32; BYTES.len() / 4] = decode_le_words(BYTES);
-    run_diff(&WORDS);
+fn len4_coverage() {
+    const BYTES: &[u8] = include_bytes!("fixtures/len4_coverage.bin");
+    const PARCELS: [u16; BYTES.len() / 2] = decode_le_parcels(BYTES);
+    run_diff(&PARCELS);
 }
 
 #[test]
 #[ignore = "requires llvm-objcopy and llvm-objdump installed"]
-fn random_words() {
+fn len4_random() {
     // llvm objdump correctly disassembles zicsr with no option to treat it as unknown, while we
     // don't support zicsr, exclude it from the random input
     fn is_zicsr(w: u32) -> bool {
@@ -205,16 +207,35 @@ fn random_words() {
         Rng::new()
     };
     println!("using RNG seed {}", rng.get_seed());
-    let words: Vec<u32> = repeat_with(|| {
-        loop {
+    let parcels: Vec<u16> = repeat_with(|| {
+        let word = loop {
             let w = (rng.u32(..(1 << 27)) << 5) | (rng.u32(..7) << 2) | 0b11;
             if !is_zicsr(w) && !is_zicbop(w) {
                 break normalize_fence(w);
             }
-        }
+        };
+        let [b0, b1, b2, b3] = word.to_le_bytes();
+        [u16::from_le_bytes([b0, b1]), u16::from_le_bytes([b2, b3])]
     })
     .take(10_000)
+    .flatten()
     .collect();
 
-    run_diff(&words);
+    run_diff(&parcels);
+}
+
+#[test]
+#[ignore = "requires llvm-objcopy and llvm-objdump installed"]
+fn len2_all() {
+    let mut parcels: Vec<u16> = Vec::with_capacity(49151);
+    for lo in [0b00, 0b01, 0b10] {
+        for i in 0..=0x3fff {
+            let p = (i << 2) | lo;
+            if p != 0 { // llvm-objdump prints all 0s as `c.unimp` rather than `<unknown>`
+                parcels.push(p);
+            }
+        }
+    }
+
+    run_diff(&parcels);
 }

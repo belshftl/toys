@@ -706,6 +706,60 @@ pub fn decode_len2(parcel: u16) -> Option<CInstr> {
 }
 
 // ----------------------------------------------------------------------------
+// instruction length
+
+/// Gives the length of an instruction **in 16-bit parcels** based on its first parcel. Returns
+/// `None` for the reserved encoding of instructions of 192+ bits.
+pub fn instr_len(first: u16) -> Option<u8> {
+    if first & 0b11 != 0b11 {
+        Some(1)
+    } else if first & 0b0001_1100 != 0b0001_1100 {
+        Some(2)
+    } else if first & 0b0011_1111 == 0b0001_1111 {
+        Some(3)
+    } else if first & 0b0111_1111 == 0b0011_1111 {
+        Some(4)
+    } else {
+        // xnnnxxxxx1111111 = 80 + 16 * nnn bits, nnn = 111 is reserved
+        let nnn = u8::fit_from((first >> 12) & 0b111);
+        (nnn != 0b111).then_some(5 + nnn)
+    }
+}
+
+/// Splits `parcels` into instructions. Each yielded item holds the parcels of one instruction, with
+/// two exceptions:
+/// - a starting parcel with the reserved encoding of instructions of 192+ bits is yielded
+///   immediately by itself;
+/// - if `parcels` ends mid-instruction, the last item ends that way too, holding fewer parcels than
+///   its encoded instruction length.
+///
+/// Each item holds at most 11 parcels.
+pub fn split_instrs(parcels: &[u16]) -> SplitInstrs<'_> {
+    SplitInstrs { rest: parcels }
+}
+
+/// Iterator returned by [`split_instrs`].
+#[derive(Debug, Clone)]
+pub struct SplitInstrs<'a> {
+    rest: &'a [u16],
+}
+
+impl<'a> Iterator for SplitInstrs<'a> {
+    type Item = &'a [u16];
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let &first = self.rest.first()?;
+        // `1 <= n <= self.rest.len()`, so every item is nonempty and the iteration ends
+        let n = instr_len(first).map_or(1, usize::from).min(self.rest.len());
+        let (cur, tail) = self.rest.split_at(n);
+        self.rest = tail;
+        Some(cur)
+    }
+}
+
+impl std::iter::FusedIterator for SplitInstrs<'_> {}
+
+// ----------------------------------------------------------------------------
 // tests
 #[cfg(test)]
 mod tests {
@@ -1982,5 +2036,104 @@ mod tests {
                 "parcel {parcel:#06x}, word {word:#010x}"
             );
         }
+    }
+
+    // ------------------------------------------------------------------------
+    // instruction length tests
+    #[track_caller]
+    fn has_len(parcel: u16, expected: Option<u8>) {
+        assert_eq!(instr_len(parcel), expected, "parcel {parcel:#06x}");
+    }
+
+    #[track_caller]
+    fn splits(parcels: &[u16], expected: &[&[u16]]) {
+        let items: Vec<&[u16]> = split_instrs(parcels).collect();
+        assert_eq!(items, expected, "parcels {parcels:04x?}");
+    }
+
+    #[test]
+    fn instr_len_correct() {
+        // 16 bit
+        has_len(0x0000, Some(1));
+        has_len(0x0001, Some(1));
+        has_len(0x0002, Some(1));
+        has_len(0xfffe, Some(1));
+        // 32 bit
+        has_len(0x0003, Some(2));
+        // low half of addi x10, x11, 0
+        has_len(0x8513, Some(2));
+        has_len(0xfffb, Some(2));
+        // 48 bit
+        has_len(0x001f, Some(3));
+        has_len(0xffdf, Some(3));
+        // 64 bit
+        has_len(0x003f, Some(4));
+        has_len(0xffbf, Some(4));
+        // 80 + 16 * nnn bits
+        has_len(0x007f, Some(5));
+        has_len(0x107f, Some(6));
+        has_len(0x207f, Some(7));
+        has_len(0x307f, Some(8));
+        has_len(0x407f, Some(9));
+        has_len(0x507f, Some(10));
+        has_len(0x607f, Some(11));
+        // same thing with bit 15 and bits [11:7] set
+        has_len(0x8fff, Some(5));
+        has_len(0xefff, Some(11));
+        // nnn = 111
+        has_len(0x707f, None);
+        has_len(0xffff, None);
+    }
+
+    #[test]
+    fn split_instrs_correct() {
+        splits(&[], &[]);
+        // c.li x10, 0; c.jr x1
+        splits(&[0x4501, 0x8082], &[&[0x4501], &[0x8082]]);
+        // c.addi x2, -16; sd x1, 8(x2); c.jr x1
+        splits(
+            &[0x1141, 0x3423, 0x0011, 0x8082],
+            &[&[0x1141], &[0x3423, 0x0011], &[0x8082]],
+        );
+        // lui x31, 0xfffff
+        splits(&[0xffb7, 0xffff], &[&[0xffb7, 0xffff]]);
+        // 48-bit, then c.nop
+        splits(
+            &[0x001f, 0xffff, 0xffff, 0x0001],
+            &[&[0x001f, 0xffff, 0xffff], &[0x0001]],
+        );
+        // 64 bit, then c.nop
+        splits(
+            &[0x003f, 0xffff, 0xffff, 0xffff, 0x0001],
+            &[&[0x003f, 0xffff, 0xffff, 0xffff], &[0x0001]],
+        );
+        // 80 bit (nnn = 0), then c.nop
+        splits(
+            &[0x007f, 0xffff, 0xffff, 0xffff, 0xffff, 0x0001],
+            &[&[0x007f, 0xffff, 0xffff, 0xffff, 0xffff], &[0x0001]],
+        );
+        // 176 bit (nnn = 6), then c.nop
+        let mut long = vec![0x607fu16];
+        long.extend_from_slice(&[0xffff; 10]);
+        let mut parcels = long.clone();
+        parcels.push(0x0001);
+        splits(&parcels, &[long.as_slice(), &[0x0001]]);
+        // 192+ bit, yielded alone
+        splits(
+            &[0x707f, 0x0001, 0x8513, 0x0005],
+            &[&[0x707f], &[0x0001], &[0x8513, 0x0005]],
+        );
+        // cut off by the end of `parcels`: 32-bit, 48-bit, 176-bit
+        splits(&[0x0001, 0x8513], &[&[0x0001], &[0x8513]]);
+        splits(&[0x001f, 0xffff], &[&[0x001f, 0xffff]]);
+        splits(&[0x607f, 0xffff, 0xffff], &[&[0x607f, 0xffff, 0xffff]]);
+    }
+
+    #[test]
+    fn split_instrs_fused() {
+        let mut it = split_instrs(&[0x0001]);
+        assert_eq!(it.next(), Some(&[0x0001][..]));
+        assert_eq!(it.next(), None);
+        assert_eq!(it.next(), None);
     }
 }
