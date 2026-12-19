@@ -231,7 +231,8 @@ fn len2_all() {
     for lo in [0b00, 0b01, 0b10] {
         for i in 0..=0x3fff {
             let p = (i << 2) | lo;
-            if p != 0 { // llvm-objdump prints all 0s as `c.unimp` rather than `<unknown>`
+            if p != 0 {
+                // llvm-objdump prints all 0s as `c.unimp` rather than `<unknown>`
                 parcels.push(p);
             }
         }
