@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 belshftl
+// SPDX-License-Identifier: MIT
+
 use std::error::Error;
 use std::path::PathBuf;
 
