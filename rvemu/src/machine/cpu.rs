@@ -65,6 +65,15 @@ fn word(v: Reg) -> Reg {
 }
 
 // ----------------------------------------------------------------------------
+// cpu features
+#[derive(Debug, Clone, Copy)]
+pub struct CpuFeatures {
+    /// Whether the C extension is enabled. If false, IALIGN is 32 bits and instructions shorter
+    /// than 32 bits are treated as unknown.
+    pub c: bool,
+}
+
+// ----------------------------------------------------------------------------
 // cpu
 
 /// A deferred write to an `x*` register.
@@ -75,16 +84,26 @@ struct PcWr(Reg);
 
 type SideEffects = Result<(Option<Wr>, PcWr), Exception>;
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Cpu {
     /// `x1` through `x31`.
     regs: [Reg; 31],
     pc: Reg,
+    features: CpuFeatures,
 }
 
 impl Cpu {
-    pub fn new(pc: Reg) -> Self {
-        Self { regs: [0; 31], pc }
+    pub fn new(pc: Reg, features: CpuFeatures) -> Self {
+        Self {
+            regs: [0; 31],
+            pc,
+            features,
+        }
+    }
+
+    /// Gets the features enabled for this CPU.
+    pub fn features(&self) -> CpuFeatures {
+        self.features
     }
 
     /// Gets the value stored in an `x*` register.
@@ -115,19 +134,44 @@ impl Cpu {
         self.pc = val;
     }
 
-    /// The `pc` of the next instruction.
-    pub fn next(&self) -> Reg {
-        self.pc.wrapping_add(4)
+    /// Advances `pc` to the next instruction. If the C extension is enabled, reads the instruction
+    /// `pc` is currently on to find its length; otherwise, simply adds 4.
+    pub fn advance_to_next(&mut self, mem: &Memory) -> Result<(), Exception> {
+        self.pc = self.pc.wrapping_add({
+            if self.features().c {
+                let parcel = mem.instr_fetch::<u16>(self.pc)?;
+                if parcel & 0b11 == 0b11 { 4 } else { 2 }
+            } else {
+                4
+            }
+        });
+        Ok(())
     }
 
     /// Runs one instruction.
     pub fn step(&mut self, mem: &mut Memory) -> Result<(), Exception> {
-        let instr_word = mem.instr_fetch(self.pc)?;
-        let instr = decoder::decode_len4(instr_word).ok_or(Exception {
-            code: ExceptionCode::InstrIllegal,
-            tval: Reg::from(instr_word),
-        })?;
-        let (wr, pc_wr) = self.instr(mem, instr)?;
+        fn chk<I, V: Into<Reg>>(i: Option<I>, v: V) -> Result<I, Exception> {
+            i.ok_or(Exception {
+                code: ExceptionCode::InstrIllegal,
+                tval: v.into(),
+            })
+        }
+
+        let (instr, len) = if self.features().c {
+            let parcel = mem.instr_fetch::<u16>(self.pc)?;
+            if parcel & 0b11 == 0b11 {
+                let second = mem.instr_fetch::<u16>(self.pc.wrapping_add(2))?;
+                let word = u32::from(second) << 16 | u32::from(parcel);
+                (chk(decoder::decode_len4(word), word)?, 4)
+            } else {
+                (chk(decoder::decode_len2(parcel), parcel)?.expand(), 2)
+            }
+        } else {
+            let word = mem.instr_fetch::<u32>(self.pc)?;
+            (chk(decoder::decode_len4(word), word)?, 4)
+        };
+
+        let (wr, pc_wr) = self.instr(mem, instr, len)?;
 
         // no exceptions can happen past this point
         if let Some(wr) = wr {
@@ -138,45 +182,48 @@ impl Cpu {
         Ok(())
     }
 
-    fn instr(&self, mem: &mut Memory, instr: Instr) -> SideEffects {
+    fn instr(&self, mem: &mut Memory, instr: Instr, len: u64) -> SideEffects {
         fn n<T>(_: T) -> Option<Wr> {
             None
         }
-        let mut pc_wr = PcWr(self.next());
+        let next = self.pc.wrapping_add(len);
+        let mut pc_wr = PcWr(next);
         #[expect(clippy::unit_arg)]
         let wr = match instr {
             Instr::Lui { rd, imm } => Some(Wr(rd, sext(imm))),
             Instr::Auipc { rd, imm } => Some(Wr(rd, self.pc.wrapping_add(sext(imm)))),
             Instr::Jal { rd, imm } => {
-                let wr = Wr(rd, self.next());
+                let wr = Wr(rd, next);
                 pc_wr = self.jump_rel(imm)?;
                 Some(wr)
             }
             Instr::Jalr { rd, rs1, imm } => {
                 let v = self.r(rs1);
-                let wr = Wr(rd, self.next());
-                pc_wr = Self::jump(v.wrapping_add(sext(imm)) & !1)?;
+                let wr = Wr(rd, next);
+                pc_wr = self.jump(v.wrapping_add(sext(imm)) & !1)?;
                 Some(wr)
             }
             Instr::Beq { rs1, rs2, imm } => {
-                n(pc_wr = self.branch(self.r(rs1) == self.r(rs2), imm)?)
+                n(pc_wr = self.branch(self.r(rs1) == self.r(rs2), imm, next)?)
             }
             Instr::Bne { rs1, rs2, imm } => {
-                n(pc_wr = self.branch(self.r(rs1) != self.r(rs2), imm)?)
+                n(pc_wr = self.branch(self.r(rs1) != self.r(rs2), imm, next)?)
             }
-            Instr::Blt { rs1, rs2, imm } => {
-                n(pc_wr =
-                    self.branch(self.r(rs1).cast_signed() < self.r(rs2).cast_signed(), imm)?)
-            }
-            Instr::Bge { rs1, rs2, imm } => {
-                n(pc_wr =
-                    self.branch(self.r(rs1).cast_signed() >= self.r(rs2).cast_signed(), imm)?)
-            }
+            Instr::Blt { rs1, rs2, imm } => n(pc_wr = self.branch(
+                self.r(rs1).cast_signed() < self.r(rs2).cast_signed(),
+                imm,
+                next,
+            )?),
+            Instr::Bge { rs1, rs2, imm } => n(pc_wr = self.branch(
+                self.r(rs1).cast_signed() >= self.r(rs2).cast_signed(),
+                imm,
+                next,
+            )?),
             Instr::Bltu { rs1, rs2, imm } => {
-                n(pc_wr = self.branch(self.r(rs1) < self.r(rs2), imm)?)
+                n(pc_wr = self.branch(self.r(rs1) < self.r(rs2), imm, next)?)
             }
             Instr::Bgeu { rs1, rs2, imm } => {
-                n(pc_wr = self.branch(self.r(rs1) >= self.r(rs2), imm)?)
+                n(pc_wr = self.branch(self.r(rs1) >= self.r(rs2), imm, next)?)
             }
             Instr::Lb { rd, rs1, imm } => Some(self.load_sext::<u8>(mem, rd, rs1, imm)?),
             Instr::Lh { rd, rs1, imm } => Some(self.load_sext::<u16>(mem, rd, rs1, imm)?),
@@ -375,8 +422,8 @@ impl Cpu {
         Ok((wr, pc_wr))
     }
 
-    fn jump(pc: Reg) -> Result<PcWr, Exception> {
-        if pc & 0b11 != 0 {
+    fn jump(&self, pc: Reg) -> Result<PcWr, Exception> {
+        if !self.features().c && pc & 0b11 != 0 {
             Err(Exception {
                 code: ExceptionCode::InstrMisaligned,
                 tval: pc,
@@ -387,14 +434,14 @@ impl Cpu {
     }
 
     fn jump_rel(&self, offset: Imm) -> Result<PcWr, Exception> {
-        Self::jump(self.pc.wrapping_add(sext(offset)))
+        self.jump(self.pc.wrapping_add(sext(offset)))
     }
 
-    fn branch(&self, condition: bool, offset: Imm) -> Result<PcWr, Exception> {
+    fn branch(&self, condition: bool, offset: Imm, next: Reg) -> Result<PcWr, Exception> {
         if condition {
             self.jump_rel(offset)
         } else {
-            Ok(PcWr(self.next()))
+            Ok(PcWr(next))
         }
     }
 
@@ -464,7 +511,7 @@ pub fn run(bytes: &[u8]) -> Result<u8, (Exception, Reg)> {
         unreachable!()
     };
 
-    let mut cpu = Cpu::new(0x7000_0000);
+    let mut cpu = Cpu::new(0x7000_0000, CpuFeatures { c: true });
     loop {
         if let Err(ex) = cpu.step(&mut mem) {
             if ex.code == ExceptionCode::EcallUMode {
@@ -477,7 +524,7 @@ pub fn run(bytes: &[u8]) -> Result<u8, (Exception, Reg)> {
                         if let Err(e) = std::io::stdout().write_all(&bytes) {
                             panic!("io error when printing to stdout: {e}");
                         }
-                        cpu.next();
+                        cpu.advance_to_next(&mem).map_err(|e| (e, cpu.r_pc()))?;
                     }
                     no => panic!("unknown ecall: {no}"),
                 }
