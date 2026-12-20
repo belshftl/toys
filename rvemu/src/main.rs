@@ -5,6 +5,7 @@
 #![forbid(clippy::expect_used)]
 
 use std::borrow::Cow;
+use std::fs::File;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -140,8 +141,15 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
         return Ok(2);
     };
 
-    let bytes = std::fs::read(program)?;
-    let mut ma = load_executable(&bytes)?;
+    let mut ma = {
+        let mut bytes = Vec::new();
+        let file = File::open(program)?;
+        let read = file.take(1_048_576 + 1).read_to_end(&mut bytes)?;
+        if read > 1_048_576 {
+            return Err("input executable is too large; the maximum allowed size is 1048576 bytes (1MiB)".into());
+        }
+        load_executable(&bytes)?
+    };
 
     loop {
         if let Err(mut ex) = ma.step() {
