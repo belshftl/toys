@@ -1,5 +1,3 @@
-(NOTE: these are not actually implemented yet, this is for future reference. The C extension is planned first, then the ELF loader, then these `ecall`s, then the A extension.)
-
 Four `ecall`s are available, following a calling convention similar to that of Linux syscalls. A program runnable on the emulator is intended to also be runnable on a Linux guest without requiring changes to the code.
 
 # 1. ABI
@@ -46,11 +44,11 @@ The call takes the following arguments:
 
 The file descriptor at `a0` must be 0, to read from stdin; other file descriptors produce an `EBADF` error (see below).
 
-If `a2` is 0, the call immediately succeeds, having read 0 bytes, and as such written nothing.
+If `a0` is 0, and `a2` is 0, the call immediately succeeds, having read 0 bytes, and as such written nothing.
 
 On success, the call returns the signed number of bytes read (and, as such, written to the buffer), which may be 0 on end of input, and may be less than `a2`.
 
-The following errno values are possible on error, in decreasing priority:
+The following errno values are possible on error. If multiple error conditions are satisfied, the first error listed below is returned.
 1. `EBADF`
 2. `EFAULT`
 3. `EIO`
@@ -66,11 +64,11 @@ The call takes the following arguments:
 
 The file descriptor at `a0` must be 1 or 2, to write to stdout or stderr respectively; other file descriptors produce an `EBADF` error (see below).
 
-If `a2` is 0, the call immediately succeeds, having written 0 bytes.
+If `a0` is 1 or 2, and `a2` is 0, the call immediately succeeds, having written 0 bytes.
 
-On success, the call returns the signed number of bytes written, always equal to `a2`.
+On success, the call returns the signed number of bytes written, which may be 0 if the output is for some reason no longer able to accept bytes, and may be less than `a2`.
 
-The following errno values are possible on error, in decreasing priority:
+The following errno values are possible on error. If multiple error conditions are satisfied, the first error listed below is returned.
 1. `EBADF`
 2. `EFAULT`
 3. `EIO`
@@ -104,6 +102,6 @@ A `timespec` structure has a minimum alignment of 8 bytes.
 
 On success, execution is paused for at least the amount of time described by `a0`, returning 0.
 
-The following errno values are possible on error, in decreasing priority:
+The following errno values are possible on error. If multiple error conditions are satisfied, the first error listed below is returned.
 1. `EFAULT`
 2. `EINVAL`

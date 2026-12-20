@@ -1732,7 +1732,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::similar_names)]
     fn c_misc_alu() {
         let srli = |rd, s| CInstr::Srli {
             rd_rs1: x(rd),
@@ -1871,7 +1870,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::similar_names)]
     fn c_sp_load_store() {
         let lwsp = |rd, i| CInstr::Lwsp {
             rd: x(rd),

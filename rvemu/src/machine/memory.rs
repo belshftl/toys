@@ -159,7 +159,7 @@ impl MemRegion {
 #[derive(Debug)]
 pub struct Memory {
     // sorted by `base`
-    regions: Vec<MemRegion>,
+    regions: Box<[MemRegion]>,
 }
 
 impl Memory {
@@ -170,7 +170,16 @@ impl Memory {
         if regions.windows(2).any(|w| w[0].overlaps(&w[1])) {
             return Err(regions);
         }
-        Ok(Self { regions })
+        Ok(Self {
+            regions: regions.into_boxed_slice(),
+        })
+    }
+
+    /// Whether every address in `addr..addr + len` is mapped and passes the `allowed` permission
+    /// check. A zero-length span always passes, and a span that wraps past `Addr::MAX` never
+    /// passes even if every address in it is mapped.
+    pub fn accessible(&self, addr: Addr, len: usize, allowed: fn(MemPerms) -> bool) -> bool {
+        self.locate(addr, len, allowed).is_ok()
     }
 
     pub fn read_bytes(&self, addr: Addr, len: usize) -> Result<Cow<'_, [u8]>, Exception> {
@@ -473,8 +482,6 @@ mod tests {
         assert_eq!(r.data(), [0, 1, 0xaa, 0xaa]);
     }
 
-    // ------------------------------------------------------------------------
-    // successful accesses
     #[test]
     fn memory_new_sorts_regions() {
         let mem = memory(&[(0x2000, 16, R), (0x1000, 16, R), (0x1010, 16, R)]);
@@ -490,6 +497,100 @@ mod tests {
         assert_eq!(bases, [0x1000, 0x100f]);
     }
 
+    // ------------------------------------------------------------------------
+    // accessibility checks
+    #[test]
+    fn accessible_within_and_across_regions() {
+        let mem = memory(&[(0x1000, 16, R), (0x1010, 16, Rw), (0x1020, 16, Rx)]);
+        for (addr, len) in [
+            (0x1000, 1),
+            (0x1004, 8),
+            (0x1010, 16),   // exactly one region
+            (0x102f, 1),    // last mapped byte
+            (0x1008, 0x10), // across two regions
+            (0x1000, 0x30), // across all regions
+        ] {
+            assert!(
+                mem.accessible(addr, len, MemPerms::readable),
+                "{addr:#x}, {len:#x}"
+            );
+        }
+        assert!(mem.accessible(0x1010, 16, MemPerms::writable));
+        assert!(mem.accessible(0x1020, 16, MemPerms::executable));
+    }
+
+    #[test]
+    fn accessible_rejects_unmapped() {
+        let mem = memory(&[(0x1000, 16, Rw), (0x1020, 16, Rw)]);
+        for (addr, len) in [
+            (0, 1),
+            (0xfff, 2),     // starts before the first region
+            (0x100f, 2),    // ends in a gap
+            (0x1008, 0x20), // spans a gap
+            (0x1010, 0x10), // entirely in a gap
+            (0x102f, 2),    // extends past the last region
+            (0x1030, 1),    // entirely past the last region
+            (0x1000, usize::MAX),
+        ] {
+            assert!(
+                !mem.accessible(addr, len, MemPerms::readable),
+                "{addr:#x}, {len:#x}"
+            );
+        }
+        assert!(!memory(&[]).accessible(0, 1, MemPerms::readable));
+    }
+
+    #[test]
+    fn accessible_rejects_insufficient_perms() {
+        // writable at both ends, readonly in the middle
+        let mem = memory(&[(0x1000, 16, Rw), (0x1010, 16, R), (0x1020, 16, Rw)]);
+        for (addr, len) in [
+            (0x1008, 0x10), // unwritable last region
+            (0x1008, 0x20), // unwritable middle region
+            (0x1018, 0x10), // unwritable first region
+        ] {
+            assert!(
+                mem.accessible(addr, len, MemPerms::readable),
+                "{addr:#x}, {len:#x}"
+            );
+            assert!(
+                !mem.accessible(addr, len, MemPerms::writable),
+                "{addr:#x}, {len:#x}"
+            );
+        }
+
+        let mem = memory(&[(0x1000, 16, X), (0x1010, 16, Rx)]);
+        assert!(mem.accessible(0x1008, 0x10, MemPerms::executable));
+        assert!(!mem.accessible(0x1008, 0x10, MemPerms::readable));
+    }
+
+    #[test]
+    fn accessible_zero_length() {
+        let mem = memory(&[(0x1000, 16, X)]);
+        for addr in [0, 0x1000, Addr::MAX] {
+            for allowed in [MemPerms::readable, MemPerms::writable, MemPerms::executable] {
+                assert!(mem.accessible(addr, 0, allowed), "{addr:#x}");
+            }
+        }
+        assert!(memory(&[]).accessible(0, 0, MemPerms::readable));
+    }
+
+    #[test]
+    fn accessible_end_of_address_space() {
+        let base = Addr::MAX - 0xf;
+        let mem = memory(&[(0, 16, Rw), (base, 16, Rw)]);
+        assert!(mem.accessible(base, 16, MemPerms::readable));
+        assert!(mem.accessible(Addr::MAX, 1, MemPerms::readable));
+
+        // every address in these is mapped, but the spans wrap past `Addr::MAX`
+        assert!(!mem.accessible(Addr::MAX, 2, MemPerms::readable));
+        assert!(!mem.accessible(base, 32, MemPerms::readable));
+
+        assert!(!mem.accessible(base, usize::MAX, MemPerms::readable));
+    }
+
+    // ------------------------------------------------------------------------
+    // successful accesses
     #[test]
     fn read_bytes_borrows_within_region() {
         let mem = memory(&[(0x1000, 16, R), (0x1010, 16, R)]);

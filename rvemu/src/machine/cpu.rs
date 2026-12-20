@@ -3,14 +3,12 @@
 
 //! CPU state and execution.
 
-use std::io::Write;
-
 use super::Reg;
 use super::exceptions::{Exception, ExceptionCode};
 use super::memory::Memory;
 use crate::decode::decoder;
 use crate::instr::{Imm, Instr, RegNo};
-use crate::machine::memory::{MemPerms, MemRegion, ReadWriteLe};
+use crate::machine::memory::ReadWriteLe;
 use crate::uint::fit::FitFrom;
 use crate::uint::trunc::TruncFrom;
 
@@ -479,58 +477,5 @@ impl Cpu {
         let addr = self.r(rs1).wrapping_add(sext(imm));
         let v = T::trunc_from(self.r(rs2));
         mem.store::<T>(addr, v)
-    }
-}
-
-// ----------------------------------------------------------------------------
-// current stand-in for the run loop
-
-/// Kludge.
-///
-/// # Panics
-///
-/// If `bytes` is larger than 65536 bytes, on an I/O error when printing to stdout, or if an `ecall`
-/// with x17 not equal to either 0 or 1 is performed.
-pub fn run(bytes: &[u8]) -> Result<u8, (Exception, Reg)> {
-    fn x(no: u8) -> RegNo {
-        match RegNo::new(no) {
-            Some(r) => r,
-            None => unreachable!(),
-        }
-    }
-
-    assert!(bytes.len() <= 65536, "code bytes too large");
-    let Some(mut code_region) = MemRegion::new(0x7000_0000, 65536, MemPerms::Rx) else {
-        unreachable!()
-    };
-    code_region.data_mut()[..bytes.len()].copy_from_slice(bytes);
-    let Some(data_region) = MemRegion::new(0x8000_0000, 1_048_576, MemPerms::Rw) else {
-        unreachable!()
-    };
-    let Ok(mut mem) = Memory::new(vec![code_region, data_region]) else {
-        unreachable!()
-    };
-
-    let mut cpu = Cpu::new(0x7000_0000, CpuFeatures { c: true });
-    loop {
-        if let Err(ex) = cpu.step(&mut mem) {
-            if ex.code == ExceptionCode::EcallUMode {
-                match cpu.r(x(17)) {
-                    0 => break Ok(u8::trunc_from(cpu.r(x(10)))),
-                    1 => {
-                        let bytes = mem
-                            .read_bytes(cpu.r(x(10)), usize::fit_from(cpu.r(x(11))))
-                            .map_err(|e| (e, cpu.r_pc()))?;
-                        if let Err(e) = std::io::stdout().write_all(&bytes) {
-                            panic!("io error when printing to stdout: {e}");
-                        }
-                        cpu.advance_to_next(&mem).map_err(|e| (e, cpu.r_pc()))?;
-                    }
-                    no => panic!("unknown ecall: {no}"),
-                }
-            } else {
-                break Err((ex, cpu.r_pc()));
-            }
-        }
     }
 }
