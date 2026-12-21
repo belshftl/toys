@@ -172,9 +172,36 @@ fn format_cinstr(instr: CInstr, pc: u64, w: &mut impl Write) -> std::fmt::Result
     }
 }
 
-/// Formats a sequence of instruction parcels into a string, assuming the first parcel is at `pc=0`.
-/// Parcels are in memory order, so a 32-bit instruction has the low half first (holding the length
-/// bits), then the high half following it.
+#[derive(Debug, Clone)]
+pub struct Fmt<'a> {
+    instr: &'a [u16],
+    pc: u64,
+}
+
+impl Display for Fmt<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self.instr {
+            [p] => decode_len2(p).map(|c| format_cinstr(c, self.pc, f)),
+            [lo, hi] if instr_len(lo) == Some(2) => {
+                decode_len4(u32::from(lo) | (u32::from(hi) << 16))
+                    .map(|i| format_instr(i, self.pc, f))
+            }
+            _ => None,
+        }
+        .unwrap_or_else(|| write!(f, "<unknown>"))
+    }
+}
+
+/// Formats one instruction's parcels into something like `addi x0, x0, 0x0`, or `<unknown>` if they
+/// don't decode. `pc` is the instruction's address, and is used to mimic how objdump prints
+/// branch/jump targets as absolute `pc` numbers.
+pub fn fmt(instr: &[u16], pc: u64) -> Fmt<'_> {
+    Fmt { instr, pc }
+}
+
+/// Formats a sequence of instruction parcels into a human-readable disassembly, assuming the first
+/// parcel is at `base_pc`. Parcels are in memory order, so a 32-bit instruction has the low half
+/// first (holding the length bits), then the high half following it.
 ///
 /// The format is similar to LLVM objdump with `-M no-aliases,numeric`, but not identical; notably:
 /// - there are no symbol headers/suffixes, though jump targets still print as absolute `pc` numbers
@@ -189,53 +216,35 @@ fn format_cinstr(instr: CInstr, pc: u64, w: &mut impl Write) -> std::fmt::Result
 ///   prints that specifically as `c.unimp`;
 /// - differences for instructions longer than 32 bits haven't been tested yet.
 ///
-/// Returns `None` if `words` is empty.
-pub fn format(parcels: &[u16]) -> Option<String> {
-    #[track_caller]
-    fn chk(r: std::fmt::Result) {
-        match r {
-            Ok(()) => {}
-            Err(std::fmt::Error) => panic!("write! to string shouldn't fail"),
-        }
-    }
-
-    if parcels.is_empty() {
-        return None;
-    }
-
-    let mut out = String::with_capacity(parcels.len().saturating_mul(48));
-    // `parcels.len() * 2` can't overflow since the size of one element is 2
-    let Ok(pc_max_digits) = usize::try_from((parcels.len() * 2).ilog2() / 4 + 1) else {
-        // `ilog2(n * 2) / 4 + 1 <= n` for every positive integer `n`
-        unreachable!()
+/// Addresses wrap around past `u64::MAX`. Returns `None` if `parcels` is empty.
+pub fn disasm(parcels: &[u16], base_pc: u64) -> Option<String> {
+    let last_pc = base_pc.wrapping_add(2 * u64::fit_from(parcels.len().checked_sub(1)?));
+    let pc_max_digits = if last_pc < base_pc {
+        16
+    } else {
+        hex_digits(last_pc)
     };
 
-    let mut pc = 0;
+    let mut out = String::with_capacity(parcels.len().saturating_mul(48));
+    let mut pc = base_pc;
     for instr in split_instrs(parcels) {
-        chk(write!(out, "  {pc:>pc_max_digits$x}: "));
+        _ = write!(out, "  {pc:>pc_max_digits$x}: ");
         for p in instr.iter().rev() {
-            chk(write!(out, "{p:04x}"));
+            _ = write!(out, "{p:04x}");
         }
         let pad = 16usize.saturating_sub(instr.len() * 4).max(1);
-        chk(write!(out, "{:pad$}", ""));
-
-        let r = match *instr {
-            [p] => decode_len2(p).map(|c| format_cinstr(c, pc, &mut out)),
-            [lo, hi] if instr_len(lo) == Some(2) => {
-                decode_len4(u32::from(lo) | (u32::from(hi) << 16))
-                    .map(|i| format_instr(i, pc, &mut out))
-            }
-            _ => None,
-        };
-        match r {
-            Some(r) => chk(r),
-            None => out.push_str("<unknown>"),
-        }
+        _ = write!(out, "{:pad$}", "");
+        _ = write!(out, "{}", fmt(instr, pc));
         out.push('\n');
 
         // each item holds at most 11 parcels
-        pc += 2 * u64::fit_from(instr.len());
+        pc = pc.wrapping_add(2 * u64::fit_from(instr.len()));
     }
 
     Some(out)
+}
+
+/// Number of hex digits needed to print `n` (at least 1).
+pub fn hex_digits(n: u64) -> usize {
+    usize::fit_from(n.checked_ilog2().unwrap_or(0) / 4 + 1)
 }

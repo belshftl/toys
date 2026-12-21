@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 belshftl
 // SPDX-License-Identifier: MIT
 
-//! Diffs [`rvemu::decode::fmt`]'s output against `llvm-objdump`, accounting for some differences
-//! between the two.
+//! Diffs [`rvemu::decode::fmt::disasm`]'s output against `llvm-objdump`, accounting for some
+//! differences between the two.
 //!
 //! Ignored by default, as all the tests need `llvm-objcopy` and `llvm-objdump` installed. If
 //! they're not in `$PATH`, you can set the `RVEMU_TESTS_LLVM_ROOT` environment variable to the
@@ -89,8 +89,8 @@ fn llvm_objdump(parcels: &[u16]) -> String {
     .expect("should've successfully spawned llvm-objcopy/llvm-objdump")
 }
 
-fn format(parcels: &[u16]) -> String {
-    rvemu::decode::fmt::format(parcels).expect("parcels to dump should be non-empty")
+fn disasm(parcels: &[u16]) -> String {
+    rvemu::decode::fmt::disasm(parcels, 0).expect("parcels to dump should be non-empty")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,8 +131,8 @@ fn run_diff(parcels: &[u16]) {
     let llvm = llvm_objdump(parcels);
     let llvm_parsed = parse_dump(&llvm);
 
-    let fmt = format(parcels);
-    let fmt_parsed = parse_dump(&fmt);
+    let dis = disasm(parcels);
+    let dis_parsed = parse_dump(&dis);
 
     assert_eq!(
         llvm_parsed.len(),
@@ -142,18 +142,18 @@ fn run_diff(parcels: &[u16]) {
         instr_count,
     );
     assert_eq!(
-        fmt_parsed.len(),
+        dis_parsed.len(),
         instr_count,
-        "fmt only printed {} instructions of the {} given to it",
-        fmt_parsed.len(),
+        "disasm only printed {} instructions of the {} given to it",
+        dis_parsed.len(),
         instr_count,
     );
 
-    for (l, f) in llvm_parsed.iter().zip(fmt_parsed.iter()) {
+    for (l, d) in llvm_parsed.iter().zip(dis_parsed.iter()) {
         let ls = format!("{}: {}    {} {}", l.pc, l.dump, l.instr, l.operands);
-        let fs = format!("{}: {}    {} {}", f.pc, f.dump, f.instr, f.operands);
-        println!("{ls:<55} | {fs:<55}");
-        assert_eq!(l, f);
+        let ds = format!("{}: {}    {} {}", d.pc, d.dump, d.instr, d.operands);
+        println!("{ls:<55} | {ds:<55}");
+        assert_eq!(l, d);
     }
 }
 

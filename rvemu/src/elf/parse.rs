@@ -356,7 +356,12 @@ pub fn parse_load_segments(
                     memsz: ph.p_memsz,
                 });
             }
-            if ph.p_memsz.checked_sub(1).and_then(|s| ph.p_vaddr.checked_add(s)).is_none() {
+            if ph
+                .p_memsz
+                .checked_sub(1)
+                .and_then(|s| ph.p_vaddr.checked_add(s))
+                .is_none()
+            {
                 return Err(LoadSegmentsParseError::SegmentWraps);
             }
             let Ok(size) = usize::try_from(ph.p_filesz) else {

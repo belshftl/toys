@@ -11,7 +11,7 @@ pub type Reg = u64;
 use std::borrow::Cow;
 
 use crate::instr::RegNo;
-use cpu::Cpu;
+use cpu::{Cpu, CpuFeatures};
 use exceptions::Exception;
 use memory::{Addr, MemPerms, Memory, ReadWriteLe};
 
@@ -45,6 +45,11 @@ impl Machine {
     /// See [`Cpu::w_pc`].
     pub fn w_pc(&mut self, val: Reg) {
         self.cpu.w_pc(val);
+    }
+
+    /// See [`Cpu::features`].
+    pub fn features(&self) -> CpuFeatures {
+        self.cpu.features()
     }
 
     /// See [`Cpu::advance_to_next`].

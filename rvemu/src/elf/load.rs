@@ -60,6 +60,7 @@ pub fn load_executable(elf: &[u8]) -> Result<Machine, LoadExecutableError> {
     }
 
     let flags = elf.eheader().e_flags;
+    let rvc = flags & 0b0001 == 0b0001;
     if flags & 0b0110 != 0 {
         return Err(LoadExecutableError::NotSoftFloat);
     }
@@ -95,7 +96,9 @@ pub fn load_executable(elf: &[u8]) -> Result<Machine, LoadExecutableError> {
     let Ok(mem) = Memory::new(regions) else {
         return Err(LoadExecutableError::OverlappingLoadSegments);
     };
-    let cpu = Cpu::new(elf.eheader().e_entry, CpuFeatures { c: true });
+    // only turn on the c extension if it must be, since it decreases IALIGN and complicates the
+    // debug dump around pc on fault
+    let cpu = Cpu::new(elf.eheader().e_entry, CpuFeatures { c: rvc });
 
     Ok(Machine::new(cpu, mem))
 }

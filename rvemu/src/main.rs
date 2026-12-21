@@ -4,12 +4,16 @@
 // only for the main module, not integration tests
 #![forbid(clippy::expect_used)]
 
+use owo_colors::{OwoColorize, Stream, SupportsColorsDisplay};
 use std::borrow::Cow;
+use std::fmt::{Display, Write as _};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use rvemu::decode::around::{Around, LineKind, around};
+use rvemu::decode::fmt::{fmt, hex_digits};
 use rvemu::elf::load::load_executable;
 use rvemu::instr::RegNo;
 use rvemu::machine::exceptions::{Exception, ExceptionCode};
@@ -130,6 +134,69 @@ fn ecall(ma: &mut Machine) -> Result<EcallResult, Exception> {
     }
 }
 
+fn print_around(ar: &Around) {
+    fn c<'a, T: Display, U: Display, F: Fn(&'a T) -> U>(
+        d: &'a T,
+        f: F,
+    ) -> SupportsColorsDisplay<'a, T, U, F> {
+        d.if_supports_color(Stream::Stderr, f)
+    }
+
+    let dim_colon = c(&":", |s| s.dimmed());
+    let pc_start = c(&" pc >  ", |s| s.bold());
+    let uncertain = c(&" (?)   ", |s| s.yellow());
+    let gap = "       ";
+    let ellipsis = c(&"       ...", |s| s.dimmed());
+
+    let width = ar
+        .lines
+        .iter()
+        .map(|l| hex_digits(l.addr))
+        .max()
+        .unwrap_or(1);
+    if ar.more_before {
+        eprintln!("{ellipsis}");
+    }
+    for (i, line) in ar.lines.iter().enumerate() {
+        let at_pc = i == ar.pc_index;
+        let prefix: &dyn Display = match (at_pc, line.uncertain) {
+            (true, _) => &pc_start,
+            (false, true) => &uncertain,
+            (false, false) => &gap,
+        };
+        let (parcels, note) = match &line.kind {
+            LineKind::Instr(p) => (&p[..], None),
+            LineKind::Truncated(p) => (&p[..], Some("(truncated)")),
+            LineKind::Unmapped => (&[][..], Some("(unmapped)")),
+            LineKind::Misaligned => (&[][..], Some("(misaligned)")),
+        };
+        let mut hex = String::new();
+        for p in parcels.iter().rev() {
+            _ = write!(hex, "{p:04x}");
+        }
+        if hex.is_empty() {
+            hex.push('-');
+        }
+        match note {
+            Some(note) => eprint!(
+                "{prefix}{:>width$x}{dim_colon} {:<15} {}",
+                c(&line.addr, |a| a.dimmed()),
+                c(&hex, |h| h.red()),
+                c(&note, |n| n.red()),
+            ),
+            None => eprint!(
+                "{prefix}{:>width$x}{dim_colon} {hex:<15} {}",
+                c(&line.addr, |a| a.dimmed()),
+                fmt(parcels, line.addr),
+            ),
+        }
+        eprintln!();
+    }
+    if ar.more_after {
+        eprintln!("{ellipsis}");
+    }
+}
+
 fn run() -> Result<i32, Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().collect();
     let argv0 = args
@@ -146,7 +213,10 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
         let file = File::open(program)?;
         let read = file.take(1_048_576 + 1).read_to_end(&mut bytes)?;
         if read > 1_048_576 {
-            return Err("input executable is too large; the maximum allowed size is 1048576 bytes (1MiB)".into());
+            return Err(
+                "input executable is too large; the maximum allowed size is 1048576 bytes (1MiB)"
+                    .into(),
+            );
         }
         load_executable(&bytes)?
     };
@@ -162,12 +232,26 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
                     Err(e) => ex = e,
                 }
             }
-            eprintln!("unhandled CPU exception: {}, tval = {:016x}", ex.code, ex.tval);
+            eprintln!(
+                "unhandled CPU exception: {}, tval = {:016x}",
+                ex.code, ex.tval
+            );
+            eprintln!();
             eprintln!("registers:");
             eprintln!("  pc  = {:016x}", ma.r_pc());
             for x in 1u8..=31u8 {
                 eprintln!("  x{:<2} = {:016x}", x, ma.r(RegNo::masked(x)));
             }
+            let ar = around(
+                |a| ma.instr_fetch::<u16>(a).ok(),
+                ma.r_pc(),
+                ma.features().c,
+                8,
+                8,
+            );
+            eprintln!();
+            eprintln!("relevant instruction(s):");
+            print_around(&ar);
             break Ok(3);
         }
     }
