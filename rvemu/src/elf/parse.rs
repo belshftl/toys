@@ -310,11 +310,18 @@ pub enum LoadSegmentsParseError {
     #[error("unsupported segment type: {p_type}")]
     UnsupportedSegmentType { p_type: u32 },
 
-    #[error("PT_LOAD segment has filesz {filesz} greater than memsz {memsz}")]
-    FileszAboveMemsz { filesz: u64, memsz: u64 },
-
     #[error("PT_LOAD segment wraps past u64::MAX")]
     SegmentWraps,
+
+    #[error(
+        "\
+ELF object has PT_LOAD segments with p_vaddr not ascending or [p_vaddr, p_vaddr + p_memsz)
+overlapping"
+    )]
+    SegmentsOverlap,
+
+    #[error("PT_LOAD segment has filesz {filesz} greater than memsz {memsz}")]
+    FileszAboveMemsz { filesz: u64, memsz: u64 },
 
     #[error("PT_LOAD segment has file offset greater than the size of the entire address space")]
     OffsetTooLarge,
@@ -346,23 +353,28 @@ pub fn parse_load_segments(
     const PT_TLS: u32 = 7;
 
     let mut segs = Vec::with_capacity(elf.pheaders().len()); // worst case
+    let mut last_end = None;
     for ph in elf.pheaders() {
         if matches!(ph.p_type, PT_DYNAMIC | PT_INTERP | PT_TLS) {
             return Err(LoadSegmentsParseError::UnsupportedSegmentType { p_type: ph.p_type });
         } else if ph.p_type == PT_LOAD {
+            let Some(memsz_sub_1) = ph.p_memsz.checked_sub(1) else {
+                continue;
+            };
+            let Some(end) = ph.p_vaddr.checked_add(memsz_sub_1) else {
+                return Err(LoadSegmentsParseError::SegmentWraps);
+            };
+
+            if last_end.is_some_and(|l| l >= ph.p_vaddr) {
+                return Err(LoadSegmentsParseError::SegmentsOverlap);
+            }
+            last_end = Some(end);
+
             if ph.p_filesz > ph.p_memsz {
                 return Err(LoadSegmentsParseError::FileszAboveMemsz {
                     filesz: ph.p_filesz,
                     memsz: ph.p_memsz,
                 });
-            }
-            if ph
-                .p_memsz
-                .checked_sub(1)
-                .and_then(|s| ph.p_vaddr.checked_add(s))
-                .is_none()
-            {
-                return Err(LoadSegmentsParseError::SegmentWraps);
             }
             let Ok(size) = usize::try_from(ph.p_filesz) else {
                 return Err(LoadSegmentsParseError::FileszTooLarge);

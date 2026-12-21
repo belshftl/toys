@@ -22,7 +22,7 @@ pub enum LoadExecutableError {
 
     #[error(
         "\
-ELF object is a PIE executable, shared library, or not an executable (not ET_EXEC); PIE is unsupported"
+ELF object is a PIE executable (PIE is unsupported) or not a static executable (shared library, object file, etc.)"
     )]
     NotExec,
 
@@ -43,9 +43,6 @@ ELF object is a PIE executable, shared library, or not an executable (not ET_EXE
 
     #[error("executable has PT_LOAD segment that extends past the end of the address space")]
     LoadSegmentPastMaxAddr,
-
-    #[error("executable has PT_LOAD segments that would overlap in memory")]
-    OverlappingLoadSegments,
 }
 
 pub fn load_executable(elf: &[u8]) -> Result<Machine, LoadExecutableError> {
@@ -94,7 +91,7 @@ pub fn load_executable(elf: &[u8]) -> Result<Machine, LoadExecutableError> {
     }
 
     let Ok(mem) = Memory::new(regions) else {
-        return Err(LoadExecutableError::OverlappingLoadSegments);
+        panic!("parse_load_segments() should've rejected overlapping segments");
     };
     // only turn on the c extension if it must be, since it decreases IALIGN and complicates the
     // debug dump around pc on fault
