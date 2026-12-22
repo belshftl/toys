@@ -14,7 +14,7 @@ pub enum LineKind {
     /// The parcels of an instruction that has been cut short, in memory order.
     Truncated(Vec<u16>),
     /// Only used for the line at `pc`.
-    Unmapped,
+    NotExecutable,
     /// Only used for the line at `pc`.
     Misaligned,
 }
@@ -81,7 +81,7 @@ pub fn around(
         let Some(addr) = next else { break };
         let kind = match fetch_instr(&fetch, addr, has_c) {
             Some(kind) => kind,
-            None if i == 0 => LineKind::Unmapped,
+            None if i == 0 => LineKind::NotExecutable,
             None => break,
         };
         next = match &kind {
@@ -413,7 +413,7 @@ mod tests {
     }
 
     #[test]
-    fn unmapped_right_before_pc() {
+    fn not_executable_right_before_pc() {
         let ar = around(mem(0x100, &[C, C]), 0x100, true, 4, 4);
         assert_eq!(ar.pc_index, 0);
         assert_eq!(ar.lines.len(), 2);
@@ -421,14 +421,14 @@ mod tests {
     }
 
     #[test]
-    fn unmapped_at_pc() {
+    fn not_executable_at_pc() {
         let ar = around(mem(0x100, &[C, C]), 0x104, true, 4, 4);
         assert_eq!(
             dump(&ar),
             vec![
                 (0x100, &instr(&[C]), false),
                 (0x102, &instr(&[C]), false),
-                (0x104, &LineKind::Unmapped, false),
+                (0x104, &LineKind::NotExecutable, false),
             ]
         );
         assert!(!ar.more_after);

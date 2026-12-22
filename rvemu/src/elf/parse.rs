@@ -1,13 +1,14 @@
 // SPDX-FileCopyrightText: 2026 belshftl
 // SPDX-License-Identifier: MIT
 
-#![forbid(clippy::arithmetic_side_effects)]
-#![forbid(clippy::indexing_slicing)]
-#![forbid(clippy::panic)]
-#![forbid(clippy::panic_in_result_fn)]
-#![forbid(clippy::string_slice)]
-#![forbid(clippy::unimplemented)]
-#![forbid(clippy::unreachable)]
+// allowed only in the nested tests module
+#![deny(clippy::arithmetic_side_effects)]
+#![deny(clippy::indexing_slicing)]
+#![deny(clippy::panic)]
+#![deny(clippy::panic_in_result_fn)]
+#![deny(clippy::string_slice)]
+#![deny(clippy::unimplemented)]
+#![deny(clippy::unreachable)]
 
 // ----------------------------------------------------------------------------
 // helper cursor struct
@@ -45,7 +46,7 @@ impl<E: Clone> Cursor<'_, E> {
 // elf header
 
 /// A 64-bit ELF header.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Eheader {
     pub e_ident: [u8; 16],
     pub e_type: u16,
@@ -150,7 +151,7 @@ pub fn parse_eheader(elf: &[u8]) -> Result<EheaderParsed<'_>, EheaderParseError>
 // program headers
 
 /// A 64-bit ELF program header.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pheader {
     pub p_type: u32,
     pub p_flags: u32,
@@ -318,7 +319,7 @@ pub enum LoadSegmentsParseError {
 ELF object has PT_LOAD segments with p_vaddr not ascending or [p_vaddr, p_vaddr + p_memsz)
 overlapping"
     )]
-    SegmentsOverlap,
+    SegmentsUnordered,
 
     #[error("PT_LOAD segment has filesz {filesz} greater than memsz {memsz}")]
     FileszAboveMemsz { filesz: u64, memsz: u64 },
@@ -366,7 +367,7 @@ pub fn parse_load_segments(
             };
 
             if last_end.is_some_and(|l| l >= ph.p_vaddr) {
-                return Err(LoadSegmentsParseError::SegmentsOverlap);
+                return Err(LoadSegmentsParseError::SegmentsUnordered);
             }
             last_end = Some(end);
 
@@ -407,4 +408,377 @@ pub fn parse_load_segments(
         eheader: elf.eheader,
         load_segments: segs.into_boxed_slice(),
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+    use crate::elf::test_image::{Image, PF_R, PF_W, PF_X};
+
+    fn pheaders(b: &[u8]) -> Result<PheadersParsed<'_>, PheadersParseError> {
+        parse_pheaders(parse_eheader(b).expect("eheader should be valid"))
+    }
+
+    fn segs(b: &[u8]) -> Result<LoadSegmentsParsed<'_>, LoadSegmentsParseError> {
+        parse_load_segments(pheaders(b).expect("pheaders should be valid"))
+    }
+
+    // ------------------------------------------------------------------------
+    // elf header
+    #[test]
+    fn eheader_fields_read_from_right_offsets() {
+        let mut img = Image::new();
+        img.eh = Eheader {
+            e_ident: *b"\x7fELF\x02\x01\x01\x03\x04\x05\x06\x07\x08\x09\x0a\x0b",
+            e_type: 0x1111,
+            e_machine: 0x2222,
+            e_version: 0x3333_3333,
+            e_entry: 0x4444_4444_4444_4444,
+            e_phoff: 0x5555_5555_5555_5555,
+            e_shoff: 0x6666_6666_6666_6666,
+            e_flags: 0x7777_7777,
+            e_ehsize: 0x8888,
+            e_phentsize: 0x9999,
+            e_phnum: 0xaaaa,
+            e_shentsize: 0xbbbb,
+            e_shnum: 0xcccc,
+            e_shstrndx: 0xdddd,
+        };
+        let b = img.bytes();
+        let parsed = parse_eheader(&b).expect("eheader should be valid");
+        assert_eq!(parsed.eheader(), &img.eh);
+    }
+
+    #[test]
+    fn eheader_too_small() {
+        let b = Image::new().bytes();
+        assert_eq!(b.len(), 64);
+        let r = parse_eheader(&b[..63]);
+        assert!(matches!(r, Err(EheaderParseError::TooSmall)), "{r:?}");
+        let r = parse_eheader(&[]);
+        assert!(matches!(r, Err(EheaderParseError::TooSmall)), "{r:?}");
+    }
+
+    #[test]
+    fn eheader_bad_magic() {
+        let mut img = Image::new();
+        img.eh.e_ident[3] = b'f';
+        let r = parse_eheader(&img.bytes()).map(|_| ());
+        assert!(matches!(r, Err(EheaderParseError::BadMagic)), "{r:?}");
+    }
+
+    #[test]
+    fn eheader_not_64_bit() {
+        let mut img = Image::new();
+        img.eh.e_ident[4] = 1;
+        let r = parse_eheader(&img.bytes()).map(|_| ());
+        assert!(matches!(r, Err(EheaderParseError::Not64Bit)), "{r:?}");
+    }
+
+    #[test]
+    fn eheader_not_little_endian() {
+        let mut img = Image::new();
+        img.eh.e_ident[5] = 2;
+        let r = parse_eheader(&img.bytes()).map(|_| ());
+        assert!(
+            matches!(r, Err(EheaderParseError::NotLittleEndian)),
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn eheader_elf_version_mismatch() {
+        let mut img = Image::new();
+        img.eh.e_ident[6] = 0;
+        let r = parse_eheader(&img.bytes()).map(|_| ());
+        assert!(
+            matches!(r, Err(EheaderParseError::ElfVersionMismatch { got: 0 })),
+            "{r:?}"
+        );
+    }
+
+    // ------------------------------------------------------------------------
+    // program headers
+    #[test]
+    fn pheaders_fields_read_from_right_offsets() {
+        let mut img = Image::new().other(0).other(0);
+        img.eh.e_phoff = 0x100;
+        for (i, ph) in (1u64..).zip(&mut img.phs) {
+            *ph = Pheader {
+                p_type: 0x1111_1111 * u32::try_from(i).expect("fits"),
+                p_flags: 0x2222_2222,
+                p_offset: 0x3333_3333_3333_3333,
+                p_vaddr: 0x4444_4444_4444_4444,
+                p_paddr: 0x5555_5555_5555_5555,
+                p_filesz: 0x6666_6666_6666_6666,
+                p_memsz: 0x7777_7777_7777_7777,
+                p_align: 0x8888_8888_8888_8888 + i,
+            };
+        }
+        let b = img.bytes();
+        let parsed = pheaders(&b).expect("pheaders should be valid");
+        assert_eq!(parsed.pheaders(), img.phs);
+    }
+
+    #[test]
+    fn pheaders_phnum_zero_skips_other_checks() {
+        let mut img = Image::new();
+        img.eh.e_phentsize = 0;
+        img.eh.e_phoff = u64::MAX;
+        let b = img.bytes();
+        let parsed = pheaders(&b).expect("pheaders should be valid");
+        assert_eq!(parsed.pheaders(), []);
+    }
+
+    #[test]
+    fn pheaders_unexpected_phentsize() {
+        let mut img = Image::new().other(0);
+        img.eh.e_phentsize = 64;
+        let r = pheaders(&img.bytes()).map(|_| ());
+        assert!(
+            matches!(r, Err(PheadersParseError::UnexpectedPhentsize { got: 64 })),
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn pheaders_too_many() {
+        let mut img = Image::new();
+        img.eh.e_phnum = 0xffff;
+        let r = pheaders(&img.bytes()).map(|_| ());
+        assert!(
+            matches!(r, Err(PheadersParseError::TooManyPheaders)),
+            "{r:?}"
+        );
+    }
+
+    // PhoffTooLarge can't happen with a 64-bit usize, and PheadersTooLarge can only happen with a
+    // 16-bit one
+
+    #[test]
+    #[cfg(target_pointer_width = "32")]
+    fn pheaders_phoff_too_large() {
+        let mut img = Image::new();
+        img.eh.e_phnum = 1;
+        img.eh.e_phoff = 1 << 32;
+        let r = pheaders(&img.bytes()).map(|_| ());
+        assert!(matches!(r, Err(PheadersParseError::PhoffTooLarge)), "{r:?}");
+    }
+
+    #[test]
+    fn pheaders_phoff_out_of_bounds() {
+        // table cut short by one byte
+        let b = Image::new().other(0).other(0).bytes();
+        let r = pheaders(&b[..b.len() - 1]).map(|_| ());
+        assert!(
+            matches!(
+                r,
+                Err(PheadersParseError::PhoffOutOfBounds { off: 64, size: 112 })
+            ),
+            "{r:?}"
+        );
+
+        // table offset far past the end, where `off + size` would overflow
+        let mut img = Image::new();
+        img.eh.e_phnum = 1;
+        img.eh.e_phoff = u64::try_from(usize::MAX).expect("fits");
+        let r = pheaders(&img.bytes()).map(|_| ());
+        assert!(
+            matches!(
+                r,
+                Err(PheadersParseError::PhoffOutOfBounds {
+                    off: usize::MAX,
+                    size: 56
+                })
+            ),
+            "{r:?}"
+        );
+    }
+
+    // ------------------------------------------------------------------------
+    // `PT_LOAD` segments
+    #[test]
+    fn load_segments_fields() {
+        let b = Image::new()
+            .other(4) // PT_NOTE
+            .load(0x200, 0x1_0000, 6, PF_R | PF_X, &[1, 2, 3, 4])
+            .other(0x6474_e551) // PT_GNU_STACK
+            .load(0x300, 0x2_0000, 0x1000, PF_R | PF_W, &[5, 6])
+            .bytes();
+        let parsed = segs(&b).expect("segments should be valid");
+        let got: Vec<_> = parsed
+            .load_segments()
+            .iter()
+            .map(|s| (s.flags, s.addr, s.memsz, s.bytes))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (PF_R | PF_X, 0x1_0000, 6, &[1, 2, 3, 4][..]),
+                (PF_R | PF_W, 0x2_0000, 0x1000, &[5, 6][..]),
+            ]
+        );
+    }
+
+    #[test]
+    fn load_segments_zero_memsz_dropped() {
+        // the zero-sized segment sits inside the other one's range, and isn't an overlap either
+        let b = Image::new()
+            .load(0, 0x1_0000, 0x1000, PF_R, &[])
+            .load(0, 0x1_0800, 0, PF_R, &[])
+            .bytes();
+        let parsed = segs(&b).expect("segments should be valid");
+        assert_eq!(parsed.load_segments().len(), 1);
+    }
+
+    #[test]
+    fn load_segments_zero_filesz_ignores_offset() {
+        let b = Image::new().load(u64::MAX, 0x1_0000, 8, PF_R, &[]).bytes();
+        let parsed = segs(&b).expect("segments should be valid");
+        assert_eq!(parsed.load_segments()[0].bytes, &[]);
+    }
+
+    #[test]
+    fn load_segments_unsupported_type() {
+        for p_type in [2, 3, 7] {
+            let r = segs(&Image::new().other(p_type).bytes()).map(|_| ());
+            assert!(
+                matches!(
+                    r,
+                    Err(LoadSegmentsParseError::UnsupportedSegmentType { p_type: t }) if t == p_type
+                ),
+                "{r:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_segments_wrap() {
+        // ends exactly at u64::MAX, fine
+        let b = Image::new().load(0, u64::MAX - 1, 2, PF_R, &[]).bytes();
+        segs(&b).expect("segments should be valid");
+
+        let b = Image::new().load(0, u64::MAX - 1, 3, PF_R, &[]).bytes();
+        let r = segs(&b).map(|_| ());
+        assert!(
+            matches!(r, Err(LoadSegmentsParseError::SegmentWraps)),
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn load_segments_unordered() {
+        // adjacent, fine
+        let b = Image::new()
+            .load(0, 0x1_0000, 0x1000, PF_R, &[])
+            .load(0, 0x1_1000, 0x1000, PF_R, &[])
+            .bytes();
+        segs(&b).expect("segments should be valid");
+
+        // one byte of overlap
+        let b = Image::new()
+            .load(0, 0x1_0000, 0x1001, PF_R, &[])
+            .load(0, 0x1_1000, 0x1000, PF_R, &[])
+            .bytes();
+        let r = segs(&b).map(|_| ());
+        assert!(
+            matches!(r, Err(LoadSegmentsParseError::SegmentsUnordered)),
+            "{r:?}"
+        );
+
+        // not ascending
+        let b = Image::new()
+            .load(0, 0x2_0000, 0x1000, PF_R, &[])
+            .load(0, 0x1_0000, 0x1000, PF_R, &[])
+            .bytes();
+        let r = segs(&b).map(|_| ());
+        assert!(
+            matches!(r, Err(LoadSegmentsParseError::SegmentsUnordered)),
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn load_segments_filesz_above_memsz() {
+        let b = Image::new()
+            .load(0x100, 0x1_0000, 3, PF_R, &[1, 2, 3, 4])
+            .bytes();
+        let r = segs(&b).map(|_| ());
+        assert!(
+            matches!(
+                r,
+                Err(LoadSegmentsParseError::FileszAboveMemsz {
+                    filesz: 4,
+                    memsz: 3
+                })
+            ),
+            "{r:?}"
+        );
+    }
+
+    // OffsetTooLarge, FileszTooLarge, and MemszTooLarge can't happen with a 64-bit usize
+
+    #[test]
+    #[cfg(target_pointer_width = "32")]
+    fn load_segments_too_large() {
+        let mut img = Image::new().load(0, 0x1_0000, 1 << 32, PF_R, &[]);
+        img.phs[0].p_filesz = 1 << 32;
+        let r = segs(&img.bytes()).map(|_| ());
+        assert!(
+            matches!(r, Err(LoadSegmentsParseError::FileszTooLarge)),
+            "{r:?}"
+        );
+
+        let img = Image::new().load(0, 0x1_0000, 1 << 32, PF_R, &[]);
+        let r = segs(&img.bytes()).map(|_| ());
+        assert!(
+            matches!(r, Err(LoadSegmentsParseError::MemszTooLarge)),
+            "{r:?}"
+        );
+
+        let mut img = Image::new().load(0, 0x1_0000, 4, PF_R, &[]);
+        img.phs[0].p_offset = 1 << 32;
+        img.phs[0].p_filesz = 1;
+        let r = segs(&img.bytes()).map(|_| ());
+        assert!(
+            matches!(r, Err(LoadSegmentsParseError::OffsetTooLarge)),
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn load_segments_offset_out_of_bounds() {
+        // file bytes cut short by one byte
+        let b = Image::new()
+            .load(0x100, 0x1_0000, 4, PF_R, &[1, 2, 3, 4])
+            .bytes();
+        let r = segs(&b[..b.len() - 1]).map(|_| ());
+        assert!(
+            matches!(
+                r,
+                Err(LoadSegmentsParseError::OffsetOutOfBounds {
+                    off: 0x100,
+                    size: 4
+                })
+            ),
+            "{r:?}"
+        );
+
+        // offset far past the end, where `off + size` would overflow
+        let mut img = Image::new().load(0, 0x1_0000, 4, PF_R, &[]);
+        img.phs[0].p_offset = u64::try_from(usize::MAX).expect("fits");
+        img.phs[0].p_filesz = 1;
+        let r = segs(&img.bytes()).map(|_| ());
+        assert!(
+            matches!(
+                r,
+                Err(LoadSegmentsParseError::OffsetOutOfBounds {
+                    off: usize::MAX,
+                    size: 1
+                })
+            ),
+            "{r:?}"
+        );
+    }
 }

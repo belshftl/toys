@@ -9,6 +9,10 @@ use std::borrow::Cow;
 use std::fmt::{Display, Write as _};
 use std::fs::File;
 use std::io::{Read, Write};
+#[cfg(unix)]
+use std::os::fd::AsFd;
+#[cfg(windows)]
+use std::os::windows::io::AsHandle;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -48,7 +52,25 @@ enum EcallResult {
     Exit(i32),
 }
 
-fn ecall(ma: &mut Machine) -> Result<EcallResult, Exception> {
+#[cfg(unix)]
+fn clone(f: impl AsFd) -> std::io::Result<File> {
+    Ok(File::from(f.as_fd().try_clone_to_owned()?))
+}
+
+#[cfg(windows)]
+fn clone(h: impl AsHandle) -> std::io::Result<File> {
+    Ok(File::from(h.as_handle().try_clone_to_owned()?))
+}
+
+struct Stdio {
+    stdin: File,
+    stdout: File,
+    stderr: File,
+}
+
+fn ecall(io: &mut Stdio, ma: &mut Machine) -> Result<EcallResult, Exception> {
+    const MAX_RW_COUNT: usize = 1_048_576;
+
     fn ret(ma: &mut Machine, val: Reg) -> Result<EcallResult, Exception> {
         ma.w(RegNo::X10, val);
         ma.advance_to_next()?;
@@ -67,6 +89,9 @@ fn ecall(ma: &mut Machine) -> Result<EcallResult, Exception> {
             if fd != 0 {
                 return ret(ma, EBADF);
             }
+            if count == 0 {
+                return ret(ma, 0);
+            }
             if count > i64::MAX.cast_unsigned() {
                 return ret(ma, EFAULT);
             }
@@ -76,37 +101,40 @@ fn ecall(ma: &mut Machine) -> Result<EcallResult, Exception> {
             if !ma.accessible(buf, count, MemPerms::writable) {
                 return ret(ma, EFAULT);
             }
-            let mut r = vec![0u8; count].into_boxed_slice();
-            let Ok(read) = std::io::stdin().read(&mut r) else {
+            let mut r = vec![0u8; count.min(MAX_RW_COUNT)].into_boxed_slice();
+            let Ok(read) = io.stdin.read(&mut r) else {
                 return ret(ma, EIO);
             };
-            if ma.write_bytes(buf, &r).is_err() {
+            if ma.write_bytes(buf, &r[..read]).is_err() {
                 return ret(ma, EFAULT);
             }
-            ret(ma, u64::fit_from(read)) // read <= count <= i64::MAX < u64::MAX
+            ret(ma, u64::fit_from(read))
         }
         CALL_WRITE => {
             let fd = ma.r(RegNo::X10);
             let buf = ma.r(RegNo::X11);
             let count = ma.r(RegNo::X12);
-            let output: &mut dyn Write = match fd {
-                1 => &mut std::io::stdout(),
-                2 => &mut std::io::stderr(),
+            let output = match fd {
+                1 => &mut io.stdout,
+                2 => &mut io.stderr,
                 _ => return ret(ma, EBADF),
             };
+            if count == 0 {
+                return ret(ma, 0);
+            }
             if count > i64::MAX.cast_unsigned() {
                 return ret(ma, EFAULT);
             }
             let Ok(count) = usize::try_from(count) else {
                 return ret(ma, EFAULT);
             };
-            let Ok(w) = ma.read_bytes(buf, count) else {
+            let Ok(w) = ma.read_bytes(buf, count.min(MAX_RW_COUNT)) else {
                 return ret(ma, EFAULT);
             };
             let Ok(written) = output.write(&w) else {
                 return ret(ma, EIO);
             };
-            ret(ma, u64::fit_from(written)) // written <= count <= i64::MAX < u64::MAX
+            ret(ma, u64::fit_from(written))
         }
         CALL_NANOSLEEP => {
             let ptr = ma.r(RegNo::X10);
@@ -167,7 +195,7 @@ fn print_around(ar: &Around) {
         let (parcels, note) = match &line.kind {
             LineKind::Instr(p) => (&p[..], None),
             LineKind::Truncated(p) => (&p[..], Some("(truncated)")),
-            LineKind::Unmapped => (&[][..], Some("(unmapped)")),
+            LineKind::NotExecutable => (&[][..], Some("(not executable)")),
             LineKind::Misaligned => (&[][..], Some("(misaligned)")),
         };
         let mut hex = String::new();
@@ -208,13 +236,19 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
         return Ok(2);
     };
 
+    let mut stdio = Stdio {
+        stdin: clone(std::io::stdin())?,
+        stdout: clone(std::io::stdin())?,
+        stderr: clone(std::io::stdin())?,
+    };
+
     let mut ma = {
         let mut bytes = Vec::new();
         let file = File::open(program)?;
-        let read = file.take(1_048_576 + 1).read_to_end(&mut bytes)?;
-        if read > 1_048_576 {
+        let read = file.take(10_485_760 + 1).read_to_end(&mut bytes)?;
+        if read > 10_485_760 {
             return Err(
-                "input executable is too large; the maximum allowed size is 1048576 bytes (1MiB)"
+                "input executable is too large; the maximum allowed size is 10485760 bytes (10MiB)"
                     .into(),
             );
         }
@@ -224,7 +258,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
     loop {
         if let Err(mut ex) = ma.step() {
             if ex.code == ExceptionCode::EcallUMode {
-                match ecall(&mut ma) {
+                match ecall(&mut stdio, &mut ma) {
                     Ok(r) => match r {
                         EcallResult::Done => continue,
                         EcallResult::Exit(rv) => break Ok(rv),

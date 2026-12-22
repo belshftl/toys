@@ -1,0 +1,21 @@
+[package]
+name = "rvemu-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.rvemu]
+path = ".."
+
+[[bin]]
+name = "load_executable"
+path = "fuzz_targets/load_executable.rs"
+test = false
+doc = false
+bench = false

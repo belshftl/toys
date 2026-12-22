@@ -3,3 +3,6 @@
 
 pub mod load;
 pub mod parse;
+
+#[cfg(test)]
+mod test_image;
