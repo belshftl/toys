@@ -359,18 +359,6 @@ pub fn parse_load_segments(
         if matches!(ph.p_type, PT_DYNAMIC | PT_INTERP | PT_TLS) {
             return Err(LoadSegmentsParseError::UnsupportedSegmentType { p_type: ph.p_type });
         } else if ph.p_type == PT_LOAD {
-            let Some(memsz_sub_1) = ph.p_memsz.checked_sub(1) else {
-                continue;
-            };
-            let Some(end) = ph.p_vaddr.checked_add(memsz_sub_1) else {
-                return Err(LoadSegmentsParseError::SegmentWraps);
-            };
-
-            if last_end.is_some_and(|l| l >= ph.p_vaddr) {
-                return Err(LoadSegmentsParseError::SegmentsUnordered);
-            }
-            last_end = Some(end);
-
             if ph.p_filesz > ph.p_memsz {
                 return Err(LoadSegmentsParseError::FileszAboveMemsz {
                     filesz: ph.p_filesz,
@@ -394,6 +382,18 @@ pub fn parse_load_segments(
                 };
                 bytes
             };
+
+            let Some(memsz_sub_1) = ph.p_memsz.checked_sub(1) else {
+                continue;
+            };
+            let Some(end) = ph.p_vaddr.checked_add(memsz_sub_1) else {
+                return Err(LoadSegmentsParseError::SegmentWraps);
+            };
+            if last_end.is_some_and(|l| l >= ph.p_vaddr) {
+                return Err(LoadSegmentsParseError::SegmentsUnordered);
+            }
+            last_end = Some(end);
+
             segs.push(LoadSegment {
                 flags: ph.p_flags,
                 addr: ph.p_vaddr,
@@ -711,6 +711,22 @@ mod tests {
                 Err(LoadSegmentsParseError::FileszAboveMemsz {
                     filesz: 4,
                     memsz: 3
+                })
+            ),
+            "{r:?}"
+        );
+
+        // zero-sized segments aren't exempt
+        let mut img = Image::new().load(0, 0x1_0000, 0, PF_R, &[]);
+        img.phs[0].p_offset = 0xffff_ffff_ffff_0000;
+        img.phs[0].p_filesz = 0x1000;
+        let r = segs(&img.bytes()).map(|_| ());
+        assert!(
+            matches!(
+                r,
+                Err(LoadSegmentsParseError::FileszAboveMemsz {
+                    filesz: 0x1000,
+                    memsz: 0
                 })
             ),
             "{r:?}"

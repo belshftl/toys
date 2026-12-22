@@ -128,6 +128,9 @@ fn ecall(io: &mut Stdio, ma: &mut Machine) -> Result<EcallResult, Exception> {
             let Ok(count) = usize::try_from(count) else {
                 return ret(ma, EFAULT);
             };
+            if !ma.accessible(buf, count, MemPerms::readable) {
+                return ret(ma, EFAULT);
+            }
             let Ok(w) = ma.read_bytes(buf, count.min(MAX_RW_COUNT)) else {
                 return ret(ma, EFAULT);
             };

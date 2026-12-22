@@ -43,10 +43,10 @@ ELF object is a PIE executable (PIE is unsupported) or not a static executable (
 
     #[error(
         "\
-executable has a PT_LOAD segment with p_memsz that is too large; the maximum allowed size is \
-10485760 bytes (10MiB)"
+executable has PT_LOAD segments with p_memsz that add up to a size too large; the maximum allowed \
+total size is 10485760 bytes (10MiB)"
     )]
-    LoadSegmentSizeLimit,
+    LoadSegmentsSizeLimit,
 }
 
 pub fn load_executable(elf: &[u8]) -> Result<Machine, LoadExecutableError> {
@@ -73,9 +73,11 @@ pub fn load_executable(elf: &[u8]) -> Result<Machine, LoadExecutableError> {
     let elf = parse_pheaders(elf)?;
     let elf = parse_load_segments(elf)?;
     let mut regions = Vec::with_capacity(elf.load_segments().len());
+    let mut total_memsz = 0usize;
     for seg in elf.load_segments() {
-        if seg.memsz == 0 {
-            continue;
+        total_memsz = total_memsz.saturating_add(seg.memsz);
+        if total_memsz > 10_485_760 {
+            return Err(LoadExecutableError::LoadSegmentsSizeLimit);
         }
         let perms = match seg.flags & 0b111 {
             0b000 => continue,
@@ -87,9 +89,6 @@ pub fn load_executable(elf: &[u8]) -> Result<Machine, LoadExecutableError> {
             0b011 | 0b111 => return Err(LoadExecutableError::WxLoadSegment),
             _ => unreachable!(),
         };
-        if seg.memsz > 10_485_760 {
-            return Err(LoadExecutableError::LoadSegmentSizeLimit);
-        }
         let Some(mut region) = MemRegion::new(seg.addr, seg.memsz, perms) else {
             panic!("parse_load_segments() should've rejected segments that go past Addr::MAX");
         };
@@ -212,12 +211,29 @@ mod tests {
     }
 
     #[test]
-    fn segment_size_limit() {
-        const HUGE: u64 = 68_719_476_736; // 64GiB
-        let img = Image::new().load(0, 0x1_0000, HUGE, PF_R | PF_W, &[]);
+    fn segments_size_limit() {
+        const MIB: u64 = 1_048_576;
+
+        // one huge segment
+        let img = Image::new().load(0, 0x1_0000, 64 * 1024 * MIB, PF_R, &[]);
         let r = load(&img);
         assert!(
-            matches!(r, Err(LoadExecutableError::LoadSegmentSizeLimit)),
+            matches!(r, Err(LoadExecutableError::LoadSegmentsSizeLimit)),
+            "{r:?}"
+        );
+
+        // many small segments adding up to exactly the limit
+        let mut img = Image::new();
+        for i in 0..10 {
+            img = img.load(0, 0x1_0000 + i * MIB, MIB, PF_R, &[]);
+        }
+        load(&img).expect("executable should be valid");
+
+        // one more byte past the limit
+        let img = img.load(0, 0x1_0000 + 10 * MIB, 1, PF_R, &[]);
+        let r = load(&img);
+        assert!(
+            matches!(r, Err(LoadExecutableError::LoadSegmentsSizeLimit)),
             "{r:?}"
         );
     }
