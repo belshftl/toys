@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use rvemu::decode::around::{Around, LineKind, around};
-use rvemu::decode::fmt::{fmt, hex_digits};
+use rvemu::decode::fmt::fmt;
 use rvemu::elf::load::load_executable;
 use rvemu::instr::RegNo;
 use rvemu::machine::exceptions::{Exception, ExceptionCode};
@@ -173,6 +173,10 @@ fn print_around(ar: &Around) {
         d.if_supports_color(Stream::Stderr, f)
     }
 
+    fn hex_digits(n: u64) -> usize {
+        usize::fit_from(n.checked_ilog2().unwrap_or(0) / 4 + 1)
+    }
+
     let dim_colon = c(&":", |s| s.dimmed());
     let pc_start = c(&" pc >  ", |s| s.bold());
     let uncertain = c(&" (?)   ", |s| s.yellow());
@@ -287,7 +291,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
                 8,
             );
             eprintln!();
-            eprintln!("relevant instruction(s):");
+            eprintln!("disassembly around pc:");
             print_around(&ar);
             break Ok(3);
         }

@@ -42,3 +42,8 @@ exit = "warn"
 debug_assert_with_mut_call = "warn"
 str_to_string = "warn"
 useless_let_if_seq = "warn"
+
+[profile.optimized-test]
+inherits = "release"
+debug-assertions = true
+overflow-checks = true

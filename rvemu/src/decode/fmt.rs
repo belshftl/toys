@@ -6,9 +6,8 @@
 
 use std::fmt::{Display, Write};
 
-use super::decoder::{decode_len2, decode_len4, instr_len, split_instrs};
+use super::decoder::{decode_len2, decode_len4, instr_len};
 use crate::instr::{CInstr, Imm, Instr, RegNo};
-use crate::uint::fit::FitFrom;
 
 /// Wrapper struct providing a [`Display`] for an [`Imm`] of a U-type.
 struct UTypeImm(pub Imm);
@@ -193,20 +192,11 @@ impl Display for Fmt<'_> {
 }
 
 /// Formats one instruction's parcels into something like `addi x0, x0, 0x0`, or `<unknown>` if they
-/// don't decode. `pc` is the instruction's address, and is used to mimic how objdump prints
-/// branch/jump targets as absolute `pc` numbers.
-pub fn fmt(instr: &[u16], pc: u64) -> Fmt<'_> {
-    Fmt { instr, pc }
-}
-
-/// Formats a sequence of instruction parcels into a human-readable disassembly, assuming the first
-/// parcel is at `base_pc`. Parcels are in memory order, so a 32-bit instruction has the low half
-/// first (holding the length bits), then the high half following it.
+/// don't decode. Parcels are in memory order, so a 32-bit instruction has the low half first
+/// (holding the length bits), then the high half following it. `pc` is the instruction's address,
+/// and is used to mimic how objdump prints branch/jump targets as absolute `pc` numbers.
 ///
-/// The format is similar to LLVM objdump with `-M no-aliases,numeric`, but not identical; notably:
-/// - there are no symbol headers/suffixes, though jump targets still print as absolute `pc` numbers
-///   like in `llvm-objdump`;
-/// - the kind/amount of whitespace between columns differs;
+/// The format matches the instruction column of `llvm-objdump -M no-aliases,numeric`, except that:
 /// - a reserved `fence` configuration (e.g. `fm` equal to neither `0000` nor `1000`, or `fm=1000`
 ///   and `pred`/`succ` not equal to `0011` i.e. `rw`) is treated as `fm=0000`, and `rd`/`rs1` on a
 ///   `fence` are ignored (the spec mandates this behavior, but `llvm-objdump` doesn't follow it);
@@ -215,36 +205,6 @@ pub fn fmt(instr: &[u16], pc: u64) -> Fmt<'_> {
 /// - a parcel of all 0s is printed as any other unknown 16-bit instruction, whereas `llvm-objdump`
 ///   prints that specifically as `c.unimp`;
 /// - differences for instructions longer than 32 bits haven't been tested yet.
-///
-/// Addresses wrap around past `u64::MAX`. Returns `None` if `parcels` is empty.
-pub fn disasm(parcels: &[u16], base_pc: u64) -> Option<String> {
-    let last_pc = base_pc.wrapping_add(2 * u64::fit_from(parcels.len().checked_sub(1)?));
-    let pc_max_digits = if last_pc < base_pc {
-        16
-    } else {
-        hex_digits(last_pc)
-    };
-
-    let mut out = String::with_capacity(parcels.len().saturating_mul(48));
-    let mut pc = base_pc;
-    for instr in split_instrs(parcels) {
-        _ = write!(out, "  {pc:>pc_max_digits$x}: ");
-        for p in instr.iter().rev() {
-            _ = write!(out, "{p:04x}");
-        }
-        let pad = 16usize.saturating_sub(instr.len() * 4).max(1);
-        _ = write!(out, "{:pad$}", "");
-        _ = write!(out, "{}", fmt(instr, pc));
-        out.push('\n');
-
-        // each item holds at most 11 parcels
-        pc = pc.wrapping_add(2 * u64::fit_from(instr.len()));
-    }
-
-    Some(out)
-}
-
-/// Number of hex digits needed to print `n` (at least 1).
-pub fn hex_digits(n: u64) -> usize {
-    usize::fit_from(n.checked_ilog2().unwrap_or(0) / 4 + 1)
+pub fn fmt(instr: &[u16], pc: u64) -> Fmt<'_> {
+    Fmt { instr, pc }
 }

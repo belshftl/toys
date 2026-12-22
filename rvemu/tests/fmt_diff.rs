@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 belshftl
 // SPDX-License-Identifier: MIT
 
-//! Diffs [`rvemu::decode::fmt::disasm`]'s output against `llvm-objdump`, accounting for some
+//! Diffs [`rvemu::decode::fmt::fmt`]'s output against `llvm-objdump`, accounting for some
 //! differences between the two.
 //!
 //! Ignored by default, as all the tests need `llvm-objcopy` and `llvm-objdump` installed. If
@@ -15,9 +15,13 @@
 use duct::{IntoExecutablePath, cmd};
 use fastrand::Rng;
 use regex::Regex;
+use std::fmt::Write;
 use std::iter::repeat_with;
 use std::path::PathBuf;
 use std::sync::LazyLock;
+
+use rvemu::decode::decoder::split_instrs;
+use rvemu::decode::fmt::fmt;
 
 const fn decode_le_parcels<const N: usize>(b: &[u8]) -> [u16; N] {
     assert!(
@@ -89,71 +93,69 @@ fn llvm_objdump(parcels: &[u16]) -> String {
     .expect("should've successfully spawned llvm-objcopy/llvm-objdump")
 }
 
-fn disasm(parcels: &[u16]) -> String {
-    rvemu::decode::fmt::disasm(parcels, 0).expect("parcels to dump should be non-empty")
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct DumpedLine<'a> {
-    pub pc: &'a str,
-    pub dump: &'a str,
-    pub instr: &'a str,
-    pub operands: &'a str,
+struct Line {
+    pc: u64,
+    /// The instruction's parcels as hex, last parcel first like in `llvm-objdump`.
+    dump: String,
+    /// Mnemonic and operands, separated by one space.
+    text: String,
 }
 
-fn parse_dump(dump: &str) -> Vec<DumpedLine<'_>> {
+fn parse_llvm_dump(dump: &str) -> Vec<Line> {
     let mut result = Vec::new();
     for line in dump.lines() {
         if let Some(caps) = DUMPED_LINE_RE.captures(line) {
-            result.push(DumpedLine {
-                pc: caps
-                    .name("pc")
-                    .expect("regex should've matched a 'pc' capture group")
-                    .as_str(),
-                dump: caps
-                    .name("dump")
-                    .expect("regex should've matched a 'dump' capture group")
-                    .as_str(),
-                instr: caps
-                    .name("instr")
-                    .expect("regex should've matched an 'instr' capture group")
-                    .as_str(),
-                operands: caps.name("operands").map_or("", |m| m.as_str()),
+            let pc = &caps["pc"];
+            let instr = &caps["instr"];
+            result.push(Line {
+                pc: u64::from_str_radix(pc, 16).expect("pc should be valid hex"),
+                dump: caps["dump"].to_owned(),
+                text: match caps.name("operands") {
+                    Some(operands) => format!("{instr} {}", operands.as_str()),
+                    None => instr.to_owned(),
+                },
             });
         }
     }
     result
 }
 
+fn fmt_lines(parcels: &[u16]) -> Vec<Line> {
+    let mut pc = 0u64;
+    split_instrs(parcels)
+        .map(|instr| {
+            let line = Line {
+                pc,
+                dump: instr.iter().rev().fold(String::new(), |mut s, p| {
+                    _ = write!(s, "{p:04x}");
+                    s
+                }),
+                text: fmt(instr, pc).to_string(),
+            };
+            pc += 2 * u64::try_from(instr.len()).expect("instr len should fit in u64");
+            line
+        })
+        .collect()
+}
+
 fn run_diff(parcels: &[u16]) {
-    let instr_count = rvemu::decode::decoder::split_instrs(parcels).count();
-
-    let llvm = llvm_objdump(parcels);
-    let llvm_parsed = parse_dump(&llvm);
-
-    let dis = disasm(parcels);
-    let dis_parsed = parse_dump(&dis);
+    let ours = fmt_lines(parcels);
+    let llvm = parse_llvm_dump(&llvm_objdump(parcels));
 
     assert_eq!(
-        llvm_parsed.len(),
-        instr_count,
+        llvm.len(),
+        ours.len(),
         "parsed only {} dumped instructions from llvm-objdump output, compared to the {} given to it; maybe the installed llvm-objdump version formats output differently?",
-        llvm_parsed.len(),
-        instr_count,
-    );
-    assert_eq!(
-        dis_parsed.len(),
-        instr_count,
-        "disasm only printed {} instructions of the {} given to it",
-        dis_parsed.len(),
-        instr_count,
+        llvm.len(),
+        ours.len(),
     );
 
-    for (l, d) in llvm_parsed.iter().zip(dis_parsed.iter()) {
-        let ls = format!("{}: {}    {} {}", l.pc, l.dump, l.instr, l.operands);
-        let ds = format!("{}: {}    {} {}", d.pc, d.dump, d.instr, d.operands);
-        println!("{ls:<55} | {ds:<55}");
-        assert_eq!(l, d);
+    for (l, o) in llvm.iter().zip(ours.iter()) {
+        let ls = format!("{:x}: {}    {}", l.pc, l.dump, l.text);
+        let os = format!("{:x}: {}    {}", o.pc, o.dump, o.text);
+        println!("{ls:<55} | {os:<55}");
+        assert_eq!(l, o);
     }
 }
 
