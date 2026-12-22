@@ -238,8 +238,8 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
 
     let mut stdio = Stdio {
         stdin: clone(std::io::stdin())?,
-        stdout: clone(std::io::stdin())?,
-        stderr: clone(std::io::stdin())?,
+        stdout: clone(std::io::stdout())?,
+        stderr: clone(std::io::stderr())?,
     };
 
     let mut ma = {
