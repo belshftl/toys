@@ -630,10 +630,10 @@ impl Cpu {
                 tval: addr,
             });
         }
-        if !mem.accessible(addr, size_of::<T>(), MemPerms::writable) {
+        if let Some(tval) = mem.faulting_addr(addr, size_of::<T>(), MemPerms::writable) {
             return Err(Exception {
                 code: ExceptionCode::StoreAmoAccessFault,
-                tval: addr,
+                tval,
             });
         }
 

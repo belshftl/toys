@@ -183,6 +183,17 @@ impl Memory {
         self.locate(addr, len, allowed).is_ok()
     }
 
+    /// Like [`Memory::accessible`], but returns the faulting address if not accessible, and `None`
+    /// if accessible.
+    pub fn faulting_addr(
+        &self,
+        addr: Addr,
+        len: usize,
+        allowed: fn(MemPerms) -> bool,
+    ) -> Option<Addr> {
+        self.locate(addr, len, allowed).err()
+    }
+
     pub fn read_bytes(&self, addr: Addr, len: usize) -> Result<Cow<'_, [u8]>, Exception> {
         let mut chunks = self
             .chunks(addr, len, MemPerms::readable)

@@ -42,7 +42,7 @@ const ENOSYS: Reg = (-38i64).cast_unsigned();
 // ----------------------------------------------------------------------------
 // epipe_eprint
 #[track_caller]
-fn _epipe_eprint(args: std::fmt::Arguments<'_>) {
+fn epipe_eprint_impl(args: std::fmt::Arguments<'_>) {
     if let Err(e) = std::io::stderr().write_fmt(args)
         && e.kind() != std::io::ErrorKind::BrokenPipe
     {
@@ -52,16 +52,16 @@ fn _epipe_eprint(args: std::fmt::Arguments<'_>) {
 
 macro_rules! epipe_eprint {
     ($($arg:tt)*) => {
-        _epipe_eprint(std::format_args!($($arg)*))
+        epipe_eprint_impl(std::format_args!($($arg)*))
     };
 }
 
 macro_rules! epipe_eprintln {
     () => {
-        _epipe_eprint(std::format_args!("\n"))
+        epipe_eprint_impl(std::format_args!("\n"))
     };
     ($($arg:tt)*) => {
-        _epipe_eprint(std::format_args!("{}\n", std::format_args!($($arg)*)))
+        epipe_eprint_impl(std::format_args!("{}\n", std::format_args!($($arg)*)))
     };
 }
 
