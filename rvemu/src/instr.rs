@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 belshftl
 // SPDX-License-Identifier: MIT
 
-//! Abstract representation of RV64IMC instructions.
+//! Abstract representation of RV64IMAC instructions.
 
 use std::fmt::Display;
 
@@ -163,7 +163,44 @@ impl Fence {
     }
 }
 
-/// A particular instruction from the RV64IM instruction set.
+/// An LR/SC/AMO instruction's `aq`/`rl` fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AqRl {
+    // bit 1 = aq, bit 0 = rl
+    aq_rl: u8,
+}
+
+impl AqRl {
+    /// Creates a new [`AqRl`] by masking `value` to only its low 2 bits, treating bit 1 as `aq` and
+    /// bit 0 as `rl`.
+    pub fn masked<T: TruncInto<u8>>(value: T) -> Self {
+        Self {
+            aq_rl: value.trunc_into() & 0b0000_0011,
+        }
+    }
+
+    pub const fn aq(self) -> bool {
+        self.aq_rl & 0b10 == 0b10
+    }
+
+    pub const fn rl(self) -> bool {
+        self.aq_rl & 0b01 == 0b01
+    }
+}
+
+impl Display for AqRl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.aq_rl & 0b11 {
+            0b00 => Ok(()),
+            0b01 => write!(f, ".rl"),
+            0b10 => write!(f, ".aq"),
+            0b11 => write!(f, ".aqrl"),
+            _ => unreachable!(),
+        }
+    }
+}
+
+/// A particular instruction from the RV64IMA instruction set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Instr {
     // ---
@@ -483,6 +520,139 @@ pub enum Instr {
         rd: RegNo,
         rs1: RegNo,
         rs2: RegNo,
+    },
+
+    // ---
+    // a extension
+    LrW {
+        rd: RegNo,
+        rs1: RegNo,
+        aq_rl: AqRl,
+    },
+    ScW {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+        aq_rl: AqRl,
+    },
+    AmoswapW {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+        aq_rl: AqRl,
+    },
+    AmoaddW {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+        aq_rl: AqRl,
+    },
+    AmoxorW {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+        aq_rl: AqRl,
+    },
+    AmoandW {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+        aq_rl: AqRl,
+    },
+    AmoorW {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+        aq_rl: AqRl,
+    },
+    AmominW {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+        aq_rl: AqRl,
+    },
+    AmomaxW {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+        aq_rl: AqRl,
+    },
+    AmominuW {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+        aq_rl: AqRl,
+    },
+    AmomaxuW {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+        aq_rl: AqRl,
+    },
+    LrD {
+        rd: RegNo,
+        rs1: RegNo,
+        aq_rl: AqRl,
+    },
+    ScD {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+        aq_rl: AqRl,
+    },
+    AmoswapD {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+        aq_rl: AqRl,
+    },
+    AmoaddD {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+        aq_rl: AqRl,
+    },
+    AmoxorD {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+        aq_rl: AqRl,
+    },
+    AmoandD {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+        aq_rl: AqRl,
+    },
+    AmoorD {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+        aq_rl: AqRl,
+    },
+    AmominD {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+        aq_rl: AqRl,
+    },
+    AmomaxD {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+        aq_rl: AqRl,
+    },
+    AmominuD {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+        aq_rl: AqRl,
+    },
+    AmomaxuD {
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+        aq_rl: AqRl,
     },
 }
 

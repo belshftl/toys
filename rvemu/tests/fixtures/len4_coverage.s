@@ -44,6 +44,30 @@
 	sw      x7, 16(x6)
 	sd      x7, 16(x6)
 
+# AMO (A extension)
+	lr.w       x5, (x6)
+	sc.w       x5, x7, (x6)
+	amoswap.w  x5, x7, (x6)
+	amoadd.w   x5, x7, (x6)
+	amoxor.w   x5, x7, (x6)
+	amoand.w   x5, x7, (x6)
+	amoor.w    x5, x7, (x6)
+	amomin.w   x5, x7, (x6)
+	amomax.w   x5, x7, (x6)
+	amominu.w  x5, x7, (x6)
+	amomaxu.w  x5, x7, (x6)
+	lr.d       x5, (x6)
+	sc.d       x5, x7, (x6)
+	amoswap.d  x5, x7, (x6)
+	amoadd.d   x5, x7, (x6)
+	amoxor.d   x5, x7, (x6)
+	amoand.d   x5, x7, (x6)
+	amoor.d    x5, x7, (x6)
+	amomin.d   x5, x7, (x6)
+	amomax.d   x5, x7, (x6)
+	amominu.d  x5, x7, (x6)
+	amomaxu.d  x5, x7, (x6)
+
 # OP
 	add     x5, x6, x7
 	sub     x5, x6, x7
@@ -105,7 +129,7 @@
 # edge cases
 
 # backwards jump that goes below pc=0
-	jal     x5, . - 268
+	jal     x5, . - 356
 
 # register field extremes (x0 and x31)
 	add     x0, x6, x7
@@ -218,3 +242,42 @@
 	fence   iw, or
 	fence   ir, ow
 	fence   0, 0
+
+# aq/rl combinations
+	lr.w.aq         x5, (x6)
+	lr.w.rl         x5, (x6)
+	lr.w.aqrl       x5, (x6)
+	lr.d.aq         x5, (x6)
+	lr.d.rl         x5, (x6)
+	lr.d.aqrl       x5, (x6)
+	sc.w.aq         x5, x7, (x6)
+	sc.w.rl         x5, x7, (x6)
+	sc.w.aqrl       x5, x7, (x6)
+	sc.d.aq         x5, x7, (x6)
+	sc.d.rl         x5, x7, (x6)
+	sc.d.aqrl       x5, x7, (x6)
+	amoadd.w.aq     x5, x7, (x6)
+	amoadd.w.rl     x5, x7, (x6)
+	amoadd.w.aqrl   x5, x7, (x6)
+	amoadd.d.aq     x5, x7, (x6)
+	amoadd.d.rl     x5, x7, (x6)
+	amoadd.d.aqrl   x5, x7, (x6)
+	amomaxu.d.aqrl  x5, x7, (x6)
+
+# A extension register field extremes (x0 and x31)
+	lr.w            x0, (x6)
+	lr.w            x31, (x6)
+	lr.d            x5, (x0)
+	lr.d            x5, (x31)
+	sc.w            x0, x7, (x6)
+	sc.w            x31, x7, (x6)
+	sc.d            x5, x0, (x6)
+	sc.d            x5, x31, (x6)
+	amoswap.w       x0, x7, (x6)
+	amoswap.w       x31, x7, (x6)
+	amoswap.w       x5, x0, (x6)
+	amoswap.w       x5, x31, (x6)
+	amoswap.d       x5, x7, (x0)
+	amoswap.d       x5, x7, (x31)
+	amoadd.w        x0, x0, (x0)
+	amomaxu.d.aqrl  x31, x31, (x31)

@@ -83,7 +83,7 @@ fn llvm_objdump(parcels: &[u16]) -> String {
         llvm_tool_path("llvm-objdump"),
         "-d",
         "--triple=riscv64",
-        "--mattr=+m,+c",
+        "--mattr=+m,+c,+a",
         "-M",
         "no-aliases,numeric",
         "-",

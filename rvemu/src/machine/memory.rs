@@ -18,7 +18,8 @@ use crate::uint::fit::FitFrom;
 /// A memory address in a 64-bit address space.
 pub type Addr = Reg;
 
-fn is_aligned<T>(addr: Addr) -> bool {
+/// Whether an address is naturally aligned to the size of `T`.
+pub fn is_aligned<T: ReadWriteLe>(addr: Addr) -> bool {
     addr.is_multiple_of(Addr::fit_from(size_of::<T>()))
 }
 

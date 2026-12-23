@@ -3,7 +3,7 @@
 
 //! Decoder.
 
-use crate::instr::{CInstr, Fence, Imm, Instr, RegNo, Shamt5, Shamt6};
+use crate::instr::{AqRl, CInstr, Fence, Imm, Instr, RegNo, Shamt5, Shamt6};
 use crate::uint::fit::FitFrom;
 
 // ----------------------------------------------------------------------------
@@ -22,6 +22,10 @@ fn rs1(word: u32) -> RegNo {
 
 fn rs2(word: u32) -> RegNo {
     RegNo::masked(word >> 20)
+}
+
+fn funct5(word: u32) -> u8 {
+    u8::fit_from(word >> 27)
 }
 
 fn funct6(word: u32) -> u8 {
@@ -79,6 +83,10 @@ fn fence(word: u32) -> Fence {
     Fence::unpacked_normalized(word >> 20)
 }
 
+fn aq_rl(word: u32) -> AqRl {
+    AqRl::masked(word >> 25)
+}
+
 // ----------------------------------------------------------------------------
 // particular opcodes (len 4)
 fn decode_load(word: u32) -> Option<Instr> {
@@ -117,7 +125,8 @@ fn decode_op_imm(word: u32) -> Option<Instr> {
             let shamt = shamt6(word);
             match funct6(word) {
                 0b00_0000 => Some(Instr::Slli { rd, rs1, shamt }),
-                _ => None,
+                0b00_0001..=0b11_1111 => None,
+                _ => unreachable!(),
             }
         }
         0b010 => Some(Instr::Slti { rd, rs1, imm }),
@@ -128,7 +137,8 @@ fn decode_op_imm(word: u32) -> Option<Instr> {
             match funct6(word) {
                 0b00_0000 => Some(Instr::Srli { rd, rs1, shamt }),
                 0b01_0000 => Some(Instr::Srai { rd, rs1, shamt }),
-                _ => None,
+                0b00_0001..=0b00_1111 | 0b01_0001..=0b11_1111 => None,
+                _ => unreachable!(),
             }
         }
         0b110 => Some(Instr::Ori { rd, rs1, imm }),
@@ -155,7 +165,8 @@ fn decode_op_imm_32(word: u32) -> Option<Instr> {
             let shamt = shamt5(word);
             match funct7(word) {
                 0b000_0000 => Some(Instr::Slliw { rd, rs1, shamt }),
-                _ => None,
+                0b000_0001..=0b111_1111 => None,
+                _ => unreachable!(),
             }
         }
         0b101 => {
@@ -163,7 +174,8 @@ fn decode_op_imm_32(word: u32) -> Option<Instr> {
             match funct7(word) {
                 0b000_0000 => Some(Instr::Srliw { rd, rs1, shamt }),
                 0b010_0000 => Some(Instr::Sraiw { rd, rs1, shamt }),
-                _ => None,
+                0b000_0001..=0b001_1111 | 0b010_0001..=0b111_1111 => None,
+                _ => unreachable!(),
             }
         }
         0b010 | 0b011 | 0b100 | 0b110 | 0b111 => None,
@@ -185,6 +197,159 @@ fn decode_store(word: u32) -> Option<Instr> {
     }
 }
 
+fn decode_amo(word: u32) -> Option<Instr> {
+    let rd = rd(word);
+    let rs1 = rs1(word);
+    let rs2 = rs2(word);
+    let aq_rl = aq_rl(word);
+    match funct3(word) {
+        0b010 => match funct5(word) {
+            0b00010 => (rs2 == RegNo::X0).then_some(Instr::LrW { rd, rs1, aq_rl }),
+            0b00011 => Some(Instr::ScW {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            }),
+            0b00001 => Some(Instr::AmoswapW {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            }),
+            0b00000 => Some(Instr::AmoaddW {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            }),
+            0b00100 => Some(Instr::AmoxorW {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            }),
+            0b01100 => Some(Instr::AmoandW {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            }),
+            0b01000 => Some(Instr::AmoorW {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            }),
+            0b10000 => Some(Instr::AmominW {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            }),
+            0b10100 => Some(Instr::AmomaxW {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            }),
+            0b11000 => Some(Instr::AmominuW {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            }),
+            0b11100 => Some(Instr::AmomaxuW {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            }),
+            0b00101..=0b00111
+            | 0b01001..=0b01011
+            | 0b01101..=0b01111
+            | 0b10001..=0b10011
+            | 0b10101..=0b10111
+            | 0b11001..=0b11011
+            | 0b11101..=0b11111 => None,
+            _ => unreachable!(),
+        },
+        0b011 => match funct5(word) {
+            0b00010 => (rs2 == RegNo::X0).then_some(Instr::LrD { rd, rs1, aq_rl }),
+            0b00011 => Some(Instr::ScD {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            }),
+            0b00001 => Some(Instr::AmoswapD {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            }),
+            0b00000 => Some(Instr::AmoaddD {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            }),
+            0b00100 => Some(Instr::AmoxorD {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            }),
+            0b01100 => Some(Instr::AmoandD {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            }),
+            0b01000 => Some(Instr::AmoorD {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            }),
+            0b10000 => Some(Instr::AmominD {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            }),
+            0b10100 => Some(Instr::AmomaxD {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            }),
+            0b11000 => Some(Instr::AmominuD {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            }),
+            0b11100 => Some(Instr::AmomaxuD {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            }),
+            0b00101..=0b00111
+            | 0b01001..=0b01011
+            | 0b01101..=0b01111
+            | 0b10001..=0b10011
+            | 0b10101..=0b10111
+            | 0b11001..=0b11011
+            | 0b11101..=0b11111 => None,
+            _ => unreachable!(),
+        },
+        0b000 | 0b001 | 0b100..=0b111 => None,
+        _ => unreachable!(),
+    }
+}
+
 fn decode_op(word: u32) -> Option<Instr> {
     let rd = rd(word);
     let rs1 = rs1(word);
@@ -194,43 +359,51 @@ fn decode_op(word: u32) -> Option<Instr> {
             0b000_0000 => Some(Instr::Add { rd, rs1, rs2 }),
             0b000_0001 => Some(Instr::Mul { rd, rs1, rs2 }),
             0b010_0000 => Some(Instr::Sub { rd, rs1, rs2 }),
-            _ => None,
+            0b000_0010..=0b001_1111 | 0b010_0001..=0b111_1111 => None,
+            _ => unreachable!(),
         },
         0b001 => match funct7(word) {
             0b000_0000 => Some(Instr::Sll { rd, rs1, rs2 }),
             0b000_0001 => Some(Instr::Mulh { rd, rs1, rs2 }),
-            _ => None,
+            0b000_0010..=0b111_1111 => None,
+            _ => unreachable!(),
         },
         0b010 => match funct7(word) {
             0b000_0000 => Some(Instr::Slt { rd, rs1, rs2 }),
             0b000_0001 => Some(Instr::Mulhsu { rd, rs1, rs2 }),
-            _ => None,
+            0b000_0010..=0b111_1111 => None,
+            _ => unreachable!(),
         },
         0b011 => match funct7(word) {
             0b000_0000 => Some(Instr::Sltu { rd, rs1, rs2 }),
             0b000_0001 => Some(Instr::Mulhu { rd, rs1, rs2 }),
-            _ => None,
+            0b000_0010..=0b111_1111 => None,
+            _ => unreachable!(),
         },
         0b100 => match funct7(word) {
             0b000_0000 => Some(Instr::Xor { rd, rs1, rs2 }),
             0b000_0001 => Some(Instr::Div { rd, rs1, rs2 }),
-            _ => None,
+            0b000_0010..=0b111_1111 => None,
+            _ => unreachable!(),
         },
         0b101 => match funct7(word) {
             0b000_0000 => Some(Instr::Srl { rd, rs1, rs2 }),
             0b000_0001 => Some(Instr::Divu { rd, rs1, rs2 }),
             0b010_0000 => Some(Instr::Sra { rd, rs1, rs2 }),
-            _ => None,
+            0b000_0010..=0b001_1111 | 0b010_0001..=0b111_1111 => None,
+            _ => unreachable!(),
         },
         0b110 => match funct7(word) {
             0b000_0000 => Some(Instr::Or { rd, rs1, rs2 }),
             0b000_0001 => Some(Instr::Rem { rd, rs1, rs2 }),
-            _ => None,
+            0b000_0010..=0b111_1111 => None,
+            _ => unreachable!(),
         },
         0b111 => match funct7(word) {
             0b000_0000 => Some(Instr::And { rd, rs1, rs2 }),
             0b000_0001 => Some(Instr::Remu { rd, rs1, rs2 }),
-            _ => None,
+            0b000_0010..=0b111_1111 => None,
+            _ => unreachable!(),
         },
         _ => unreachable!(),
     }
@@ -251,29 +424,35 @@ fn decode_op_32(word: u32) -> Option<Instr> {
             0b000_0000 => Some(Instr::Addw { rd, rs1, rs2 }),
             0b000_0001 => Some(Instr::Mulw { rd, rs1, rs2 }),
             0b010_0000 => Some(Instr::Subw { rd, rs1, rs2 }),
-            _ => None,
+            0b000_0010..=0b001_1111 | 0b010_0001..=0b111_1111 => None,
+            _ => unreachable!(),
         },
         0b001 => match funct7(word) {
             0b000_0000 => Some(Instr::Sllw { rd, rs1, rs2 }),
-            _ => None,
+            0b000_0001..=0b111_1111 => None,
+            _ => unreachable!(),
         },
         0b100 => match funct7(word) {
             0b000_0001 => Some(Instr::Divw { rd, rs1, rs2 }),
-            _ => None,
+            0b000_0000..=0b111_1111 => None,
+            _ => unreachable!(),
         },
         0b101 => match funct7(word) {
             0b000_0000 => Some(Instr::Srlw { rd, rs1, rs2 }),
             0b000_0001 => Some(Instr::Divuw { rd, rs1, rs2 }),
             0b010_0000 => Some(Instr::Sraw { rd, rs1, rs2 }),
-            _ => None,
+            0b000_0010..=0b001_1111 | 0b010_0001..=0b111_1111 => None,
+            _ => unreachable!(),
         },
         0b110 => match funct7(word) {
             0b000_0001 => Some(Instr::Remw { rd, rs1, rs2 }),
-            _ => None,
+            0b000_0000..=0b111_1111 => None,
+            _ => unreachable!(),
         },
         0b111 => match funct7(word) {
             0b000_0001 => Some(Instr::Remuw { rd, rs1, rs2 }),
-            _ => None,
+            0b000_0000..=0b111_1111 => None,
+            _ => unreachable!(),
         },
         0b010 | 0b011 => None,
         _ => unreachable!(),
@@ -314,7 +493,7 @@ fn decode_jal(word: u32) -> Instr {
 }
 
 fn decode_system(word: u32) -> Option<Instr> {
-    if rd(word).get() != 0 || funct3(word) != 0 || rs1(word).get() != 0 {
+    if rd(word) != RegNo::X0 || funct3(word) != 0 || rs1(word) != RegNo::X0 {
         return None;
     }
     match imm_i(word).get() {
@@ -328,8 +507,8 @@ fn decode_system(word: u32) -> Option<Instr> {
 // len 4 decode
 
 /// Decodes an instruction word of length 4 (low bits `11`). Returns `None` for an
-/// illegal/custom/reserved instruction, an instruction not in RV64IM, or an instruction of a length
-/// other than `11`.
+/// illegal/custom/reserved instruction, an instruction not in RV64IMA, or an instruction of a
+/// length other than `11`.
 pub fn decode_len4(word: u32) -> Option<Instr> {
     if word & 0b11 != 0b11 {
         return None;
@@ -342,6 +521,7 @@ pub fn decode_len4(word: u32) -> Option<Instr> {
         0b00_101 => Some(decode_auipc(word)),
         0b00_110 => decode_op_imm_32(word),
         0b01_000 => decode_store(word),
+        0b01_011 => decode_amo(word),
         0b01_100 => decode_op(word),
         0b01_101 => Some(decode_lui(word)),
         0b01_110 => decode_op_32(word),
@@ -1226,6 +1406,235 @@ mod tests {
     }
 
     #[test]
+    fn amo() {
+        let (rd, rs1, rs2) = (x(10), x(11), x(12));
+        let aq_rl = AqRl::masked(0b00u32);
+
+        // lr.w x10, (x11)
+        ok(0x1005_a52f, Instr::LrW { rd, rs1, aq_rl });
+        // <op>.w x10, x12, (x11)
+        ok(
+            0x18c5_a52f,
+            Instr::ScW {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            },
+        );
+        ok(
+            0x08c5_a52f,
+            Instr::AmoswapW {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            },
+        );
+        ok(
+            0x00c5_a52f,
+            Instr::AmoaddW {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            },
+        );
+        ok(
+            0x20c5_a52f,
+            Instr::AmoxorW {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            },
+        );
+        ok(
+            0x60c5_a52f,
+            Instr::AmoandW {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            },
+        );
+        ok(
+            0x40c5_a52f,
+            Instr::AmoorW {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            },
+        );
+        ok(
+            0x80c5_a52f,
+            Instr::AmominW {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            },
+        );
+        ok(
+            0xa0c5_a52f,
+            Instr::AmomaxW {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            },
+        );
+        ok(
+            0xc0c5_a52f,
+            Instr::AmominuW {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            },
+        );
+        ok(
+            0xe0c5_a52f,
+            Instr::AmomaxuW {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            },
+        );
+
+        // lr.d x10, (x11)
+        ok(0x1005_b52f, Instr::LrD { rd, rs1, aq_rl });
+        // <op>.d x10, x12, (x11)
+        ok(
+            0x18c5_b52f,
+            Instr::ScD {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            },
+        );
+        ok(
+            0x08c5_b52f,
+            Instr::AmoswapD {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            },
+        );
+        ok(
+            0x00c5_b52f,
+            Instr::AmoaddD {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            },
+        );
+        ok(
+            0x20c5_b52f,
+            Instr::AmoxorD {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            },
+        );
+        ok(
+            0x60c5_b52f,
+            Instr::AmoandD {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            },
+        );
+        ok(
+            0x40c5_b52f,
+            Instr::AmoorD {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            },
+        );
+        ok(
+            0x80c5_b52f,
+            Instr::AmominD {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            },
+        );
+        ok(
+            0xa0c5_b52f,
+            Instr::AmomaxD {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            },
+        );
+        ok(
+            0xc0c5_b52f,
+            Instr::AmominuD {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            },
+        );
+        ok(
+            0xe0c5_b52f,
+            Instr::AmomaxuD {
+                rd,
+                rs1,
+                rs2,
+                aq_rl,
+            },
+        );
+
+        // amoswap.w{.rl,.aq,.aqrl} x10, x12, (x11)
+        for (word, bits) in [
+            (0x0ac5_a52f, 0b01u32),
+            (0x0cc5_a52f, 0b10),
+            (0x0ec5_a52f, 0b11),
+        ] {
+            let aq_rl = AqRl::masked(bits);
+            ok(
+                word,
+                Instr::AmoswapW {
+                    rd,
+                    rs1,
+                    rs2,
+                    aq_rl,
+                },
+            );
+        }
+        // lr.d.aqrl x10, (x11)
+        let aq_rl = AqRl::masked(0b11u32);
+        ok(0x1605_b52f, Instr::LrD { rd, rs1, aq_rl });
+
+        // lr.w with rs2 = x12
+        illegal(0x10c5_a52f);
+        // funct3 other than 010 or 011
+        illegal(0x00c5_852f);
+        illegal(0x00c5_952f);
+        illegal(0x00c5_c52f);
+        illegal(0x00c5_d52f);
+        illegal(0x00c5_e52f);
+        illegal(0x00c5_f52f);
+        // funct5=00101 (amocas.w, zacas is unsupported)
+        illegal(0x28c5_a52f);
+        // funct5=11111
+        illegal(0xf8c5_b52f);
+    }
+
+    #[test]
     fn op() {
         // add x1, x2, x3
         ok(
@@ -1519,8 +1928,6 @@ mod tests {
     fn other_opcodes() {
         // flw f10, 0(x11)
         illegal(0x0005_a507);
-        // amoadd.w x10, x12, (x11)
-        illegal(0x00c5_a52f);
         // fadd.s f0, f0, f0
         illegal(0x0000_0053);
         // vadd.vv v0, v0, v0, v0.t

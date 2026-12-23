@@ -26,6 +26,8 @@ use rvemu::machine::{Machine, Reg};
 use rvemu::uint::fit::FitFrom;
 use rvemu::uint::trunc::TruncFrom;
 
+// ----------------------------------------------------------------------------
+// constants
 const CALL_EXIT: Reg = 93;
 const CALL_READ: Reg = 63;
 const CALL_WRITE: Reg = 64;
@@ -37,21 +39,34 @@ const EINVAL: Reg = (-22i64).cast_unsigned();
 const EIO: Reg = (-5i64).cast_unsigned();
 const ENOSYS: Reg = (-38i64).cast_unsigned();
 
-fn main() {
-    match run() {
-        Ok(rv) => std::process::exit(rv),
-        Err(e) => {
-            eprintln!("{e}");
-            std::process::exit(1);
-        }
+// ----------------------------------------------------------------------------
+// epipe_eprint
+#[track_caller]
+fn _epipe_eprint(args: std::fmt::Arguments<'_>) {
+    if let Err(e) = std::io::stderr().write_fmt(args)
+        && e.kind() != std::io::ErrorKind::BrokenPipe
+    {
+        panic!("io error while printing to stderr: {e}");
     }
 }
 
-enum EcallResult {
-    Done,
-    Exit(i32),
+macro_rules! epipe_eprint {
+    ($($arg:tt)*) => {
+        _epipe_eprint(std::format_args!($($arg)*))
+    };
 }
 
+macro_rules! epipe_eprintln {
+    () => {
+        _epipe_eprint(std::format_args!("\n"))
+    };
+    ($($arg:tt)*) => {
+        _epipe_eprint(std::format_args!("{}\n", std::format_args!($($arg)*)))
+    };
+}
+
+// ----------------------------------------------------------------------------
+// stdio struct
 #[cfg(unix)]
 fn clone(f: impl AsFd) -> std::io::Result<File> {
     Ok(File::from(f.as_fd().try_clone_to_owned()?))
@@ -68,10 +83,18 @@ struct Stdio {
     stderr: File,
 }
 
+// ----------------------------------------------------------------------------
+// ecalls
+enum EcallResult {
+    Done,
+    Exit(i32),
+}
+
 fn ecall(io: &mut Stdio, ma: &mut Machine) -> Result<EcallResult, Exception> {
     const MAX_RW_COUNT: usize = 1_048_576;
 
     fn ret(ma: &mut Machine, val: Reg) -> Result<EcallResult, Exception> {
+        ma.clear_reservation();
         ma.w(RegNo::X10, val);
         ma.advance_to_next()?;
         Ok(EcallResult::Done)
@@ -165,6 +188,8 @@ fn ecall(io: &mut Stdio, ma: &mut Machine) -> Result<EcallResult, Exception> {
     }
 }
 
+// ----------------------------------------------------------------------------
+// debug disassembly
 fn print_around(ar: &Around) {
     fn c<'a, T: Display, U: Display, F: Fn(&'a T) -> U>(
         d: &'a T,
@@ -190,7 +215,7 @@ fn print_around(ar: &Around) {
         .max()
         .unwrap_or(1);
     if ar.more_before {
-        eprintln!("{ellipsis}");
+        epipe_eprintln!("{ellipsis}");
     }
     for (i, line) in ar.lines.iter().enumerate() {
         let at_pc = i == ar.pc_index;
@@ -213,25 +238,27 @@ fn print_around(ar: &Around) {
             hex.push('-');
         }
         match note {
-            Some(note) => eprint!(
+            Some(note) => epipe_eprint!(
                 "{prefix}{:>width$x}{dim_colon} {:<15} {}",
                 c(&line.addr, |a| a.dimmed()),
                 c(&hex, |h| h.red()),
                 c(&note, |n| n.red()),
             ),
-            None => eprint!(
+            None => epipe_eprint!(
                 "{prefix}{:>width$x}{dim_colon} {hex:<15} {}",
                 c(&line.addr, |a| a.dimmed()),
                 fmt(parcels, line.addr),
             ),
         }
-        eprintln!();
+        epipe_eprintln!();
     }
     if ar.more_after {
-        eprintln!("{ellipsis}");
+        epipe_eprintln!("{ellipsis}");
     }
 }
 
+// ----------------------------------------------------------------------------
+// main
 fn run() -> Result<i32, Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().collect();
     let argv0 = args
@@ -239,7 +266,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
         .map_or(Cow::Borrowed("rvemu"), |s| s.to_string_lossy());
 
     let Some(program) = args.get(1).map(PathBuf::from) else {
-        eprintln!("usage: {argv0} executable");
+        epipe_eprintln!("usage: {argv0} executable");
         return Ok(2);
     };
 
@@ -273,15 +300,16 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
                     Err(e) => ex = e,
                 }
             }
-            eprintln!(
+            epipe_eprintln!(
                 "unhandled CPU exception: {}, tval = {:016x}",
-                ex.code, ex.tval
+                ex.code,
+                ex.tval
             );
-            eprintln!();
-            eprintln!("registers:");
-            eprintln!("  pc  = {:016x}", ma.r_pc());
+            epipe_eprintln!();
+            epipe_eprintln!("registers:");
+            epipe_eprintln!("  pc  = {:016x}", ma.r_pc());
             for x in 1u8..=31u8 {
-                eprintln!("  x{:<2} = {:016x}", x, ma.r(RegNo::masked(x)));
+                epipe_eprintln!("  x{:<2} = {:016x}", x, ma.r(RegNo::masked(x)));
             }
             let ar = around(
                 |a| ma.instr_fetch::<u16>(a).ok(),
@@ -290,10 +318,20 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
                 8,
                 8,
             );
-            eprintln!();
-            eprintln!("disassembly around pc:");
+            epipe_eprintln!();
+            epipe_eprintln!("disassembly around pc:");
             print_around(&ar);
             break Ok(3);
+        }
+    }
+}
+
+fn main() {
+    match run() {
+        Ok(rv) => std::process::exit(rv),
+        Err(e) => {
+            epipe_eprintln!("{e}");
+            std::process::exit(1);
         }
     }
 }

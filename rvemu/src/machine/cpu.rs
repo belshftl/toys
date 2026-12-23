@@ -5,10 +5,9 @@
 
 use super::Reg;
 use super::exceptions::{Exception, ExceptionCode};
-use super::memory::Memory;
+use super::memory::{Addr, MemPerms, Memory, ReadWriteLe, is_aligned};
 use crate::decode::decoder;
 use crate::instr::{Imm, Instr, RegNo};
-use crate::machine::memory::ReadWriteLe;
 use crate::uint::fit::FitFrom;
 use crate::uint::trunc::TruncFrom;
 
@@ -54,6 +53,22 @@ fn sext<T: Sext>(v: T) -> Reg {
     T::sext(v)
 }
 
+fn min_signed_32(a: u32, b: u32) -> u32 {
+    a.cast_signed().min(b.cast_signed()).cast_unsigned()
+}
+
+fn max_signed_32(a: u32, b: u32) -> u32 {
+    a.cast_signed().max(b.cast_signed()).cast_unsigned()
+}
+
+fn min_signed_64(a: u64, b: u64) -> u64 {
+    a.cast_signed().min(b.cast_signed()).cast_unsigned()
+}
+
+fn max_signed_64(a: u64, b: u64) -> u64 {
+    a.cast_signed().max(b.cast_signed()).cast_unsigned()
+}
+
 fn lo32(v: Reg) -> Reg {
     v & 0xffff_ffff
 }
@@ -74,19 +89,33 @@ pub struct CpuFeatures {
 // ----------------------------------------------------------------------------
 // cpu
 
+/// An LR/SC reservation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Reservation {
+    start: Addr,
+    end_inclusive: Addr,
+}
+
 /// A deferred write to an `x*` register.
 struct Wr(RegNo, Reg);
 
 /// A deferred write to `pc`.
 struct PcWr(Reg);
 
-type SideEffects = Result<(Option<Wr>, PcWr), Exception>;
+/// A deferred reservation set/clear.
+enum Reserve {
+    Set(Reservation),
+    Clear,
+}
+
+type SideEffects = Result<(Option<Wr>, PcWr, Option<Reserve>), Exception>;
 
 #[derive(Debug)]
 pub struct Cpu {
     /// `x1` through `x31`.
     regs: [Reg; 31],
     pc: Reg,
+    reservation: Option<Reservation>,
     features: CpuFeatures,
 }
 
@@ -95,6 +124,7 @@ impl Cpu {
         Self {
             regs: [0; 31],
             pc,
+            reservation: None,
             features,
         }
     }
@@ -130,6 +160,11 @@ impl Cpu {
     /// Sets the value stored in the `pc` register.
     pub fn w_pc(&mut self, val: Reg) {
         self.pc = val;
+    }
+
+    /// Clears the LR/SC reservation, if there is one.
+    pub fn clear_reservation(&mut self) {
+        self.reservation = None;
     }
 
     /// Advances `pc` to the next instruction. If the C extension is enabled, reads the instruction
@@ -169,13 +204,19 @@ impl Cpu {
             (chk(decoder::decode_len4(word), word)?, 4)
         };
 
-        let (wr, pc_wr) = self.instr(mem, instr, len)?;
+        let (wr, pc_wr, reserve) = self.instr(mem, instr, len)?;
 
         // no exceptions can happen past this point
         if let Some(wr) = wr {
             self.w(wr.0, wr.1);
         }
         self.w_pc(pc_wr.0);
+        if let Some(reserve) = reserve {
+            match reserve {
+                Reserve::Set(r) => self.reservation = Some(r),
+                Reserve::Clear => self.reservation = None,
+            }
+        }
 
         Ok(())
     }
@@ -184,8 +225,15 @@ impl Cpu {
         fn n<T>(_: T) -> Option<Wr> {
             None
         }
+        #[expect(clippy::unnecessary_wraps)]
+        fn wr_rsrv(v: (Wr, Reserve), rsrv: &mut Option<Reserve>) -> Option<Wr> {
+            let (w, r) = v;
+            *rsrv = Some(r);
+            Some(w)
+        }
         let next = self.pc.wrapping_add(len);
         let mut pc_wr = PcWr(next);
+        let mut rsrv = None;
         #[expect(clippy::unit_arg)]
         let wr = match instr {
             Instr::Lui { rd, imm } => Some(Wr(rd, sext(imm))),
@@ -230,10 +278,10 @@ impl Cpu {
             Instr::Lbu { rd, rs1, imm } => Some(self.load_zext::<u8>(mem, rd, rs1, imm)?),
             Instr::Lhu { rd, rs1, imm } => Some(self.load_zext::<u16>(mem, rd, rs1, imm)?),
             Instr::Lwu { rd, rs1, imm } => Some(self.load_zext::<u32>(mem, rd, rs1, imm)?),
-            Instr::Sb { rs1, rs2, imm } => n(self.store::<u8>(mem, rs1, rs2, imm)?),
-            Instr::Sh { rs1, rs2, imm } => n(self.store::<u16>(mem, rs1, rs2, imm)?),
-            Instr::Sw { rs1, rs2, imm } => n(self.store::<u32>(mem, rs1, rs2, imm)?),
-            Instr::Sd { rs1, rs2, imm } => n(self.store::<u64>(mem, rs1, rs2, imm)?),
+            Instr::Sb { rs1, rs2, imm } => n(rsrv = Some(self.store::<u8>(mem, rs1, rs2, imm)?)),
+            Instr::Sh { rs1, rs2, imm } => n(rsrv = Some(self.store::<u16>(mem, rs1, rs2, imm)?)),
+            Instr::Sw { rs1, rs2, imm } => n(rsrv = Some(self.store::<u32>(mem, rs1, rs2, imm)?)),
+            Instr::Sd { rs1, rs2, imm } => n(rsrv = Some(self.store::<u64>(mem, rs1, rs2, imm)?)),
             Instr::Addi { rd, rs1, imm } => Some(Wr(rd, self.r(rs1).wrapping_add(sext(imm)))),
             Instr::Addiw { rd, rs1, imm } => {
                 // no need to mask rs1 since 64-bit wrapping addition then masked to the low 32 is
@@ -416,8 +464,80 @@ impl Cpu {
                 let v = if rhs == 0 { lhs } else { lhs.wrapping_rem(rhs) };
                 Some(Wr(rd, word(v)))
             }
+            Instr::LrW { rd, rs1, .. } => wr_rsrv(self.lr::<u32>(mem, rd, rs1)?, &mut rsrv),
+            Instr::ScW { rd, rs1, rs2, .. } => {
+                wr_rsrv(self.sc::<u32>(mem, rd, rs1, rs2)?, &mut rsrv)
+            }
+            Instr::AmoswapW { rd, rs1, rs2, .. } => {
+                wr_rsrv(self.amo::<u32>(mem, rd, rs1, rs2, |_, b| b)?, &mut rsrv)
+            }
+            Instr::AmoaddW { rd, rs1, rs2, .. } => wr_rsrv(
+                self.amo::<u32>(mem, rd, rs1, rs2, u32::wrapping_add)?,
+                &mut rsrv,
+            ),
+            Instr::AmoxorW { rd, rs1, rs2, .. } => {
+                wr_rsrv(self.amo::<u32>(mem, rd, rs1, rs2, |a, b| a ^ b)?, &mut rsrv)
+            }
+            Instr::AmoandW { rd, rs1, rs2, .. } => {
+                wr_rsrv(self.amo::<u32>(mem, rd, rs1, rs2, |a, b| a & b)?, &mut rsrv)
+            }
+            Instr::AmoorW { rd, rs1, rs2, .. } => {
+                wr_rsrv(self.amo::<u32>(mem, rd, rs1, rs2, |a, b| a | b)?, &mut rsrv)
+            }
+            Instr::AmominW { rd, rs1, rs2, .. } => wr_rsrv(
+                self.amo::<u32>(mem, rd, rs1, rs2, min_signed_32)?,
+                &mut rsrv,
+            ),
+            Instr::AmomaxW { rd, rs1, rs2, .. } => wr_rsrv(
+                self.amo::<u32>(mem, rd, rs1, rs2, max_signed_32)?,
+                &mut rsrv,
+            ),
+            Instr::AmominuW { rd, rs1, rs2, .. } => wr_rsrv(
+                self.amo::<u32>(mem, rd, rs1, rs2, std::cmp::Ord::min)?,
+                &mut rsrv,
+            ),
+            Instr::AmomaxuW { rd, rs1, rs2, .. } => wr_rsrv(
+                self.amo::<u32>(mem, rd, rs1, rs2, std::cmp::Ord::max)?,
+                &mut rsrv,
+            ),
+            Instr::LrD { rd, rs1, .. } => wr_rsrv(self.lr::<u64>(mem, rd, rs1)?, &mut rsrv),
+            Instr::ScD { rd, rs1, rs2, .. } => {
+                wr_rsrv(self.sc::<u64>(mem, rd, rs1, rs2)?, &mut rsrv)
+            }
+            Instr::AmoswapD { rd, rs1, rs2, .. } => {
+                wr_rsrv(self.amo::<u64>(mem, rd, rs1, rs2, |_, b| b)?, &mut rsrv)
+            }
+            Instr::AmoaddD { rd, rs1, rs2, .. } => wr_rsrv(
+                self.amo::<u64>(mem, rd, rs1, rs2, u64::wrapping_add)?,
+                &mut rsrv,
+            ),
+            Instr::AmoxorD { rd, rs1, rs2, .. } => {
+                wr_rsrv(self.amo::<u64>(mem, rd, rs1, rs2, |a, b| a ^ b)?, &mut rsrv)
+            }
+            Instr::AmoandD { rd, rs1, rs2, .. } => {
+                wr_rsrv(self.amo::<u64>(mem, rd, rs1, rs2, |a, b| a & b)?, &mut rsrv)
+            }
+            Instr::AmoorD { rd, rs1, rs2, .. } => {
+                wr_rsrv(self.amo::<u64>(mem, rd, rs1, rs2, |a, b| a | b)?, &mut rsrv)
+            }
+            Instr::AmominD { rd, rs1, rs2, .. } => wr_rsrv(
+                self.amo::<u64>(mem, rd, rs1, rs2, min_signed_64)?,
+                &mut rsrv,
+            ),
+            Instr::AmomaxD { rd, rs1, rs2, .. } => wr_rsrv(
+                self.amo::<u64>(mem, rd, rs1, rs2, max_signed_64)?,
+                &mut rsrv,
+            ),
+            Instr::AmominuD { rd, rs1, rs2, .. } => wr_rsrv(
+                self.amo::<u64>(mem, rd, rs1, rs2, std::cmp::Ord::min)?,
+                &mut rsrv,
+            ),
+            Instr::AmomaxuD { rd, rs1, rs2, .. } => wr_rsrv(
+                self.amo::<u64>(mem, rd, rs1, rs2, std::cmp::Ord::max)?,
+                &mut rsrv,
+            ),
         };
-        Ok((wr, pc_wr))
+        Ok((wr, pc_wr, rsrv))
     }
 
     fn jump(&self, pc: Reg) -> Result<PcWr, Exception> {
@@ -467,15 +587,101 @@ impl Cpu {
         Ok(Wr(rd, v.into()))
     }
 
+    fn lr<T: ReadWriteLe + Sext>(
+        &self,
+        mem: &Memory,
+        rd: RegNo,
+        rs1: RegNo,
+    ) -> Result<(Wr, Reserve), Exception> {
+        let addr = self.r(rs1);
+        let v = mem.load::<T>(addr)?;
+        // addr + (size - 1) can't overflow if addr is aligned to size
+        let r = Reservation {
+            start: addr,
+            end_inclusive: addr + u64::fit_from(size_of::<T>() - 1),
+        };
+        Ok((Wr(rd, sext(v)), Reserve::Set(r)))
+    }
+
     fn store<T: ReadWriteLe + TruncFrom<Reg>>(
         &self,
         mem: &mut Memory,
         rs1: RegNo,
         rs2: RegNo,
         imm: Imm,
-    ) -> Result<(), Exception> {
+    ) -> Result<Reserve, Exception> {
         let addr = self.r(rs1).wrapping_add(sext(imm));
         let v = T::trunc_from(self.r(rs2));
-        mem.store::<T>(addr, v)
+        mem.store::<T>(addr, v)?;
+        Ok(Reserve::Clear)
+    }
+
+    fn sc<T: ReadWriteLe + TruncFrom<Reg>>(
+        &self,
+        mem: &mut Memory,
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+    ) -> Result<(Wr, Reserve), Exception> {
+        let addr = self.r(rs1);
+        if !is_aligned::<T>(addr) {
+            return Err(Exception {
+                code: ExceptionCode::StoreAmoMisaligned,
+                tval: addr,
+            });
+        }
+        if !mem.accessible(addr, size_of::<T>(), MemPerms::writable) {
+            return Err(Exception {
+                code: ExceptionCode::StoreAmoAccessFault,
+                tval: addr,
+            });
+        }
+
+        // addr + (size - 1) can't overflow if addr is aligned to size
+        let r = Reservation {
+            start: addr,
+            end_inclusive: addr + u64::fit_from(size_of::<T>() - 1),
+        };
+
+        // §13.3 Eventual Success of Store-Conditional Instructions:
+        //
+        // > The SC must be to the same effective address and of the same data size as the latest LR
+        //   executed by the same hart.
+        //
+        // we're allowed to spuriously fail if the reservations aren't equal in size
+        if self.reservation.is_some_and(|curr| curr == r) {
+            let v = T::trunc_from(self.r(rs2));
+            mem.store::<T>(addr, v)?;
+            Ok((Wr(rd, 0), Reserve::Clear))
+        } else {
+            Ok((Wr(rd, 1), Reserve::Clear))
+        }
+    }
+
+    fn amo<T: ReadWriteLe + Sext + TruncFrom<Reg>>(
+        &self,
+        mem: &mut Memory,
+        rd: RegNo,
+        rs1: RegNo,
+        rs2: RegNo,
+        op: impl Fn(T, T) -> T,
+    ) -> Result<(Wr, Reserve), Exception> {
+        let addr = self.r(rs1);
+
+        let a = mem.load::<T>(addr).map_err(|e| Exception {
+            code: match e.code {
+                ExceptionCode::LoadMisaligned => ExceptionCode::StoreAmoMisaligned,
+                ExceptionCode::LoadAccessFault => ExceptionCode::StoreAmoAccessFault,
+                c => c,
+            },
+            tval: e.tval,
+        })?;
+        let wr_rd = Wr(rd, sext(a));
+
+        let b = T::trunc_from(self.r(rs2));
+        let result = op(a, b);
+
+        mem.store::<T>(addr, result)?; // first visible side effect
+        Ok((wr_rd, Reserve::Clear))
     }
 }

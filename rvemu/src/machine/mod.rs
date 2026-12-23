@@ -47,6 +47,11 @@ impl Machine {
         self.cpu.w_pc(val);
     }
 
+    /// See [`Cpu::clear_reservation`].
+    pub fn clear_reservation(&mut self) {
+        self.cpu.clear_reservation();
+    }
+
     /// See [`Cpu::features`].
     pub fn features(&self) -> CpuFeatures {
         self.cpu.features()
