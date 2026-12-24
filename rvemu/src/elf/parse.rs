@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 belshftl
 // SPDX-License-Identifier: MIT
 
+//! Basic parser of some components of ELF objects, including the ELF header, program headers, and
+//! `PT_LOAD` segments.
+
 // allowed only in the nested tests module
 #![deny(clippy::arithmetic_side_effects)]
 #![deny(clippy::indexing_slicing)]

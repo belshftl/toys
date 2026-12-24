@@ -302,7 +302,8 @@ options:
             "\
 usage: {argv0} [options] executable
 try '--help' for more info
-");
+"
+        );
         return Ok(2);
     };
 

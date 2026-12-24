@@ -1,13 +1,23 @@
 // SPDX-FileCopyrightText: 2026 belshftl
 // SPDX-License-Identifier: MIT
 
+//! ELF executable loader.
+
 use super::parse::{
     EheaderParseError, LoadSegmentsParseError, PheadersParseError, parse_eheader,
     parse_load_segments, parse_pheaders,
 };
 use crate::machine::Machine;
 use crate::machine::cpu::{Cpu, CpuFeatures};
-use crate::machine::memory::{MemPerms, MemRegion, Memory};
+use crate::machine::memory::{Addr, MemPerms, MemRegion, Memory};
+use crate::uint::fit::FitFrom;
+
+/// After some initial testing, it seems that some code, including unmodified rustc output, assumes
+/// uniform permissions within larger-than-single-byte blocks. In one case, rustc placed an
+/// `AtomicBool` as the very last byte of `.bss`, occupying only 1 byte, and then emitted code to
+/// access it with word-sized (4-byte-sized) AMOs. It seems like the solution is to mimic Linux by
+/// aligning `PT_LOAD` segments to whole pages.
+const PAGE_SIZE: Addr = 4096;
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum LoadExecutableError {
@@ -43,10 +53,13 @@ ELF object is a PIE executable (PIE is unsupported) or not a static executable (
 
     #[error(
         "\
-executable has PT_LOAD segments with p_memsz that add up to a size too large; the maximum allowed \
-total size is 10485760 bytes (10MiB)"
+executable has PT_LOAD segments with `p_memsz`s that, rounded to 4KiB pages, add up to a size too \
+large; the maximum allowed total size is 10485760 bytes (10MiB)"
     )]
     LoadSegmentsSizeLimit,
+
+    #[error("executable has multiple PT_LOAD segments that fall on the same 4KiB page")]
+    SegmentPagesOverlap,
 }
 
 pub fn load_executable(elf: &[u8]) -> Result<Machine, LoadExecutableError> {
@@ -73,10 +86,23 @@ pub fn load_executable(elf: &[u8]) -> Result<Machine, LoadExecutableError> {
     let elf = parse_pheaders(elf)?;
     let elf = parse_load_segments(elf)?;
     let mut regions = Vec::with_capacity(elf.load_segments().len());
-    let mut total_memsz = 0usize;
+    let mut total_size = 0usize;
     for seg in elf.load_segments() {
-        total_memsz = total_memsz.saturating_add(seg.memsz);
-        if total_memsz > 10_485_760 {
+        let base = seg.addr & !(PAGE_SIZE - 1);
+        // inclusive
+        let Some(highest) = seg.addr.checked_add(Addr::fit_from(seg.memsz - 1)) else {
+            panic!("parse_load_segments() should've rejected segments that go past Addr::MAX");
+        };
+        let highest = highest | (PAGE_SIZE - 1);
+        let Some(len) = (highest - base)
+            .checked_add(1)
+            .and_then(|l| usize::try_from(l).ok())
+        else {
+            // spans the whole address space or doesn't fit in a usize
+            return Err(LoadExecutableError::LoadSegmentsSizeLimit);
+        };
+        total_size = total_size.saturating_add(len);
+        if total_size > 10_485_760 {
             return Err(LoadExecutableError::LoadSegmentsSizeLimit);
         }
         let perms = match seg.flags & 0b111 {
@@ -89,15 +115,19 @@ pub fn load_executable(elf: &[u8]) -> Result<Machine, LoadExecutableError> {
             0b011 | 0b111 => return Err(LoadExecutableError::WxLoadSegment),
             _ => unreachable!(),
         };
-        let Some(mut region) = MemRegion::new(seg.addr, seg.memsz, perms) else {
-            panic!("parse_load_segments() should've rejected segments that go past Addr::MAX");
+        let Some(mut region) = MemRegion::new(base, len, perms) else {
+            // len is nonzero and base + (len - 1) is highest
+            unreachable!();
         };
-        region.data_mut()[..seg.bytes.len()].copy_from_slice(seg.bytes);
+        let off = usize::fit_from(seg.addr - base);
+        region.data_mut()[off..(off + seg.bytes.len())].copy_from_slice(seg.bytes);
         regions.push(region);
     }
 
+    // parse_load_segments() rejects raw overlaps, so this can only happen with multiple segments
+    // sharing a page
     let Ok(mem) = Memory::new(regions) else {
-        panic!("parse_load_segments() should've rejected overlapping segments");
+        return Err(LoadExecutableError::SegmentPagesOverlap);
     };
     // only turn on the c extension if it must be, since it decreases IALIGN and complicates the
     // debug dump around pc on fault
@@ -119,23 +149,33 @@ mod tests {
     fn loads_segments() {
         let img = Image::new()
             .load(0x200, 0x1_0000, 4, PF_R | PF_X, &[1, 2, 3, 4])
-            .load(0x300, 0x1_0004, 4, PF_R, &[5, 6])
+            .load(0x300, 0x1_1004, 4, PF_R, &[5, 6])
             .load(0, 0x2_0000, 0x10, PF_R | PF_W, &[])
             .load(0, 0x3_0000, 0x10, 0, &[]);
         let m = load(&img).expect("executable should be valid");
         assert_eq!(m.r_pc(), 0x1_0000);
         assert!(!m.features().c);
 
-        // contents, with the tail past filesz zeroed
+        // contents, with before addr and past filesz zeroed
         let got = m.read_bytes(0x1_0000, 8).expect("should be readable");
-        assert_eq!(&*got, &[1, 2, 3, 4, 5, 6, 0, 0]);
+        assert_eq!(&*got, &[1, 2, 3, 4, 0, 0, 0, 0]);
+        let got = m.read_bytes(0x1_1000, 0x1000).expect("should be readable");
+        assert_eq!(&got[..8], &[0, 0, 0, 0, 5, 6, 0, 0]);
+        assert!(got[8..].iter().all(|&b| b == 0));
 
         // perms
-        assert!(m.accessible(0x1_0000, 4, MemPerms::executable));
-        assert!(!m.accessible(0x1_0004, 4, MemPerms::executable));
-        assert!(!m.accessible(0x1_0004, 4, MemPerms::writable));
-        assert!(m.accessible(0x2_0000, 0x10, MemPerms::writable));
-        assert!(!m.accessible(0x2_0000, 0x10, MemPerms::executable));
+        assert!(m.accessible(0x1_0000, 0x1000, MemPerms::executable));
+        assert!(!m.accessible(0x1_0000, 0x1000, MemPerms::writable));
+        assert!(m.accessible(0x1_1000, 0x1000, MemPerms::readable));
+        assert!(!m.accessible(0x1_1000, 1, MemPerms::executable));
+        assert!(!m.accessible(0x1_1000, 1, MemPerms::writable));
+        assert!(m.accessible(0x2_0000, 0x1000, MemPerms::writable));
+        assert!(!m.accessible(0x2_0000, 1, MemPerms::executable));
+
+        // past the rounded-up-to pages should be inaccessible
+        assert!(!m.accessible(0x1_2000, 1, MemPerms::readable));
+        assert!(!m.accessible(0x2_1000, 1, MemPerms::readable));
+        assert!(!m.accessible(0x1_ffff, 1, MemPerms::readable));
 
         // no-perms segment is left unmapped
         assert!(!m.accessible(0x3_0000, 1, MemPerms::readable));
@@ -234,6 +274,47 @@ mod tests {
         let r = load(&img);
         assert!(
             matches!(r, Err(LoadExecutableError::LoadSegmentsSizeLimit)),
+            "{r:?}"
+        );
+
+        // p_memsz adds up to exactly the limit on its own but doesn't after rounding to whole pages
+        let mut img = Image::new();
+        for i in 0..10 {
+            img = img.load(0, 0x1_0001 + i * 2 * MIB, MIB, PF_R, &[]);
+        }
+        let r = load(&img);
+        assert!(
+            matches!(r, Err(LoadExecutableError::LoadSegmentsSizeLimit)),
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn last_page_of_address_space() {
+        let img = Image::new().load(0x200, u64::MAX - 1, 2, PF_R, &[1, 2]);
+        let m = load(&img).expect("executable should be valid");
+        let got = m.read_bytes(u64::MAX - 3, 4).expect("should be readable");
+        assert_eq!(&*got, &[0, 0, 1, 2]);
+        assert!(m.accessible(u64::MAX - 0xfff, 0x1000, MemPerms::readable));
+    }
+
+    #[test]
+    fn segments_on_same_page() {
+        // adjacent pages
+        let img =
+            Image::new()
+                .load(0, 0x1_0000, 4, PF_R | PF_X, &[])
+                .load(0, 0x1_1ff0, 4, PF_R, &[]);
+        load(&img).expect("executable should be valid");
+
+        // disjoint but in the same page
+        let img =
+            Image::new()
+                .load(0, 0x1_0000, 4, PF_R | PF_X, &[])
+                .load(0, 0x1_0ff0, 4, PF_R, &[]);
+        let r = load(&img);
+        assert!(
+            matches!(r, Err(LoadExecutableError::SegmentPagesOverlap)),
             "{r:?}"
         );
     }
