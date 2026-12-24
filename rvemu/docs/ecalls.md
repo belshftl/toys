@@ -6,7 +6,7 @@ The call number is in `a7`, arguments are in `a0` through `a5` (allowing for up 
 
 `a0` is the only clobbered register; other registers' values are preserved across the call.
 
-Every call advances `pc` to the instruction following the `ecall` before returning.
+Every call advances `pc` to the instruction following the `ecall` before returning. Every call additionally invalidates a held `lr.w`/`lr.d` reservation.
 
 # 2. Errors
 
@@ -79,8 +79,11 @@ The `nanosleep` call uses call number 101.
 
 The call takes the following arguments:
 - `a0`: pointer to a readable `timespec` structure describing the requested time to sleep
+- `a1`: must be 0, for compatibility with Linux
 
-> Informative: Linux's `nanosleep` has a second argument, a pointer to which the remaining time is written if the sleep is interrupted. The argument is not used if the sleep is not interrupted on Linux, and here, the sleep cannot be interrupted, so the second argument is omitted and `a1` is simply ignored and preserved through the call.
+> Informative: Linux's `nanosleep` has a second argument, a pointer to which the remaining time is written if the sleep is interrupted. Nothing is written if the pointer is a null pointer, so `a1` is mandated to be 0 here.
+
+If `a0` points to a readable `timespec` structure but `a1` is not 0, the call fails with `EINVAL`.
 
 A `timespec` structure is laid out as follows:
 

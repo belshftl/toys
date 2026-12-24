@@ -4,6 +4,8 @@
 // only for the main module, not integration tests
 #![forbid(clippy::expect_used)]
 
+mod cli;
+
 use owo_colors::{OwoColorize, Stream, SupportsColorsDisplay};
 use std::borrow::Cow;
 use std::fmt::{Display, Write as _};
@@ -13,9 +15,9 @@ use std::io::{Read, Write};
 use std::os::fd::AsFd;
 #[cfg(windows)]
 use std::os::windows::io::AsHandle;
-use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::cli::Cli;
 use rvemu::decode::around::{Around, LineKind, around};
 use rvemu::decode::fmt::fmt;
 use rvemu::elf::load::load_executable;
@@ -90,7 +92,7 @@ enum EcallResult {
     Exit(i32),
 }
 
-fn ecall(io: &mut Stdio, ma: &mut Machine) -> Result<EcallResult, Exception> {
+fn ecall(io: &mut Option<Stdio>, ma: &mut Machine) -> Result<EcallResult, Exception> {
     const MAX_RW_COUNT: usize = 1_048_576;
 
     fn ret(ma: &mut Machine, val: Reg) -> Result<EcallResult, Exception> {
@@ -124,6 +126,10 @@ fn ecall(io: &mut Stdio, ma: &mut Machine) -> Result<EcallResult, Exception> {
             if !ma.accessible(buf, count, MemPerms::writable) {
                 return ret(ma, EFAULT);
             }
+            let Some(io) = io else {
+                // --fail-io set
+                return ret(ma, EIO);
+            };
             let mut r = vec![0u8; count.min(MAX_RW_COUNT)].into_boxed_slice();
             let Ok(read) = io.stdin.read(&mut r) else {
                 return ret(ma, EIO);
@@ -138,8 +144,8 @@ fn ecall(io: &mut Stdio, ma: &mut Machine) -> Result<EcallResult, Exception> {
             let buf = ma.r(RegNo::X11);
             let count = ma.r(RegNo::X12);
             let output = match fd {
-                1 => &mut io.stdout,
-                2 => &mut io.stderr,
+                1 => io.as_mut().map(|i| &mut i.stdout),
+                2 => io.as_mut().map(|i| &mut i.stderr),
                 _ => return ret(ma, EBADF),
             };
             if count == 0 {
@@ -157,6 +163,10 @@ fn ecall(io: &mut Stdio, ma: &mut Machine) -> Result<EcallResult, Exception> {
             let Ok(w) = ma.read_bytes(buf, count.min(MAX_RW_COUNT)) else {
                 return ret(ma, EFAULT);
             };
+            let Some(output) = output else {
+                // --fail-io set
+                return ret(ma, EIO);
+            };
             let Ok(written) = output.write(&w) else {
                 return ret(ma, EIO);
             };
@@ -173,7 +183,10 @@ fn ecall(io: &mut Stdio, ma: &mut Machine) -> Result<EcallResult, Exception> {
             let Ok(tv_nsec) = ma.load::<u64>(ptr) else {
                 return ret(ma, EFAULT);
             };
-
+            // EFAULT before EINVAL
+            if ma.r(RegNo::X11) != 0 {
+                return ret(ma, EINVAL);
+            }
             let Ok(tv_nsec) = u32::try_from(tv_nsec) else {
                 return ret(ma, EINVAL);
             };
@@ -265,20 +278,43 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
         .first()
         .map_or(Cow::Borrowed("rvemu"), |s| s.to_string_lossy());
 
-    let Some(program) = args.get(1).map(PathBuf::from) else {
-        epipe_eprintln!("usage: {argv0} executable");
+    let cli = Cli::parse()?;
+    if cli.help {
+        epipe_eprint!(
+            "\
+usage: {argv0} [options] executable
+run a little-endian RV64IMAC ELF executable
+
+options:
+      --fail-io                make `read`/`write` calls always fail with EIO instead of succeeding
+  -h, --help                   display this help and exit
+  -V, --version                output version information and exit
+"
+        );
+        return Ok(0);
+    }
+    if cli.version {
+        epipe_eprintln!("rvemu v0.1.0");
+        return Ok(0);
+    }
+    let Some(executable) = cli.executable else {
+        epipe_eprint!(
+            "\
+usage: {argv0} [options] executable
+try '--help' for more info
+");
         return Ok(2);
     };
 
-    let mut stdio = Stdio {
+    let mut stdio = (!cli.fail_io).then_some(Stdio {
         stdin: clone(std::io::stdin())?,
         stdout: clone(std::io::stdout())?,
         stderr: clone(std::io::stderr())?,
-    };
+    });
 
     let mut ma = {
         let mut bytes = Vec::new();
-        let file = File::open(program)?;
+        let file = File::open(executable)?;
         let read = file.take(10_485_760 + 1).read_to_end(&mut bytes)?;
         if read > 10_485_760 {
             return Err(
