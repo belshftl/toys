@@ -4,6 +4,7 @@
 //! Mapped memory for the emulated CPU.
 
 use std::borrow::Cow;
+use std::hint::cold_path;
 use std::num::NonZero;
 use std::ops::Range;
 
@@ -11,6 +12,44 @@ use super::Reg;
 use super::exceptions::{Exception, ExceptionCode};
 use crate::uint::Uint;
 use crate::uint::fit::FitFrom;
+
+// ----------------------------------------------------------------------------
+// helper traits
+mod private {
+    pub trait Sealed {}
+}
+
+/// Trait to allow reading/writing unsigned integers from/to memory as little-endian.
+pub trait ReadWriteLe: private::Sealed + Uint {
+    /// Reads `size_of::<Self>()` bytes from the start of `src`, or returns `None` if `src` is too
+    /// small.
+    fn read_le(src: &[u8]) -> Option<Self>;
+
+    /// Writes `size_of::<Self>()` bytes to the start of `dst`, or returns `false` (leaving `dst`
+    /// unmodified) if `dst` is too small.
+    fn write_le(self, dst: &mut [u8]) -> bool;
+}
+
+macro_rules! impl_read_write_le {
+    ($($t:ty),*) => {$(
+        impl private::Sealed for $t {}
+        impl ReadWriteLe for $t {
+            #[inline]
+            fn read_le(src: &[u8]) -> Option<Self> {
+                src.first_chunk().map(|b| <$t>::from_le_bytes(*b))
+            }
+            #[inline]
+            fn write_le(self, dst: &mut [u8]) -> bool {
+                let Some(d) = dst.first_chunk_mut() else {
+                    return false;
+                };
+                *d = self.to_le_bytes();
+                true
+            }
+        }
+    )*};
+}
+impl_read_write_le!(u8, u16, u32, u64);
 
 // ----------------------------------------------------------------------------
 // primitive types
@@ -46,34 +85,33 @@ impl MemPerms {
     }
 }
 
-// ----------------------------------------------------------------------------
-// helper traits
-
-/// Trait to allow reading/writing unsigned integers from/to memory as little-endian.
-pub trait ReadWriteLe: Uint {
-    /// `[u8; size_of::<Self>()]`.
-    type Bytes: AsRef<[u8]> + AsMut<[u8]> + Default;
-
-    fn from_le(bytes: Self::Bytes) -> Self;
-    fn to_le(self) -> Self::Bytes;
+/// A particular permission that a memory operation needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WantMemPerm {
+    Read,
+    Write,
+    Execute,
 }
 
-macro_rules! impl_read_write_le {
-    ($($t:ty),*) => {$(
-        impl ReadWriteLe for $t {
-            type Bytes = [u8; size_of::<$t>()];
-            fn from_le(bytes: Self::Bytes) -> Self { <$t>::from_le_bytes(bytes) }
-            fn to_le(self) -> Self::Bytes { self.to_le_bytes() }
+impl WantMemPerm {
+    pub const fn satisfies(self, perms: MemPerms) -> bool {
+        match self {
+            WantMemPerm::Read => perms.readable(),
+            WantMemPerm::Write => perms.writable(),
+            WantMemPerm::Execute => perms.executable(),
         }
-    )*};
+    }
 }
-impl_read_write_le!(u8, u16, u32, u64);
 
 // ----------------------------------------------------------------------------
 // memory regions
 
 /// A non-empty region of memory within a 64-bit address space, owning a byte slice corresponding to
 /// the memory it covers. The base address is allowed to be 0.
+///
+/// Both the base address and the exclusive end address are aligned to [`MemRegion::ALIGN`], so a
+/// naturally aligned access of up to [`MemRegion::ALIGN`] bytes is always entirely within a single
+/// region or entirely outside of every region no matter what.
 #[derive(Debug)]
 pub struct MemRegion {
     base: Addr,
@@ -84,12 +122,20 @@ pub struct MemRegion {
     highest: Addr,
 }
 
+const _: () = assert!(MemRegion::ALIGN >= size_of::<u64>() && MemRegion::ALIGN.is_power_of_two());
 impl MemRegion {
+    /// Required alignment of the base address and exclusive end address.
+    pub const ALIGN: usize = 8;
+
     /// Creates a new [`MemRegion`] with the given base address, length, and permissions.
     ///
-    /// Returns `None` if `len` is zero or large enough that the region extends past the end of a
-    /// 64-bit address space (in other words, if `base + (len - 1) > Addr::MAX`).
+    /// Returns `None` if `len` is zero, `base` or `len` is not a multiple of [`MemRegion::ALIGN`],
+    /// or `len` is large enough that the region extends past the end of a 64-bit address space (in
+    /// other words, if `base + (len - 1) > Addr::MAX`).
     pub fn new(base: Addr, len: usize, perms: MemPerms) -> Option<Self> {
+        if !base.is_multiple_of(Addr::fit_from(Self::ALIGN)) || !len.is_multiple_of(Self::ALIGN) {
+            return None;
+        }
         let len = NonZero::new(len)?;
         let highest = base.checked_add(Addr::try_from(len.get() - 1).ok()?)?;
         Some(Self {
@@ -124,10 +170,15 @@ impl MemRegion {
         len
     }
 
+    /// The inclusive end of this region; the highest address contained within it.
     pub const fn highest(&self) -> Addr {
         self.highest
     }
 
+    /// Whether this region contains `addr`.
+    ///
+    /// For a naturally-aligned access at address `access_addr` of up to [`MemRegion::ALIGN`] bytes
+    /// in size, `region.contains_addr(access_addr)` iff the access is entirely within `region`.
     pub const fn contains_addr(&self, addr: Addr) -> bool {
         self.base <= addr && addr <= self.highest
     }
@@ -140,23 +191,28 @@ impl MemRegion {
     /// if `addr` is not in this region.
     pub fn slice_starting_at(&self, addr: Addr) -> Option<&[u8]> {
         self.contains_addr(addr)
-            .then(|| &self.data[usize::fit_from(addr - self.base())..])
+            .then(|| &self.data[usize::fit_from(addr - self.base)..])
     }
 
     /// Creates a slice from `addr` to the end of this region (both ends included). Returns `None`
     /// if `addr` is not in this region.
     pub fn slice_starting_at_mut(&mut self, addr: Addr) -> Option<&mut [u8]> {
-        let base = self.base();
         self.contains_addr(addr)
-            .then(|| &mut self.data[usize::fit_from(addr - base)..])
+            .then(|| &mut self.data[usize::fit_from(addr - self.base)..])
     }
 }
 
 // ----------------------------------------------------------------------------
 // memory
+fn ex<T>(code: ExceptionCode, tval: Addr) -> Result<T, Exception> {
+    Err(Exception { code, tval })
+}
 
 /// A collection of zero or more non-overlapping (but not necessarily contiguous) [`MemRegion`]s.
 /// Intended to only hold maybe five or six; not optimized for large counts.
+///
+/// Optimized for small (up to [`MemRegion::ALIGN`] bytes), naturally-aligned accesses. Large
+/// accesses that may span multiple regions are supported but are slower.
 #[derive(Debug)]
 pub struct Memory {
     // sorted by `base`
@@ -176,27 +232,125 @@ impl Memory {
         })
     }
 
-    /// Whether every address in `addr..addr + len` is mapped and passes the `allowed` permission
-    /// check. A zero-length span always passes, and a span that wraps past `Addr::MAX` never
-    /// passes even if every address in it is mapped.
-    pub fn accessible(&self, addr: Addr, len: usize, allowed: fn(MemPerms) -> bool) -> bool {
+    // --------------------------------
+    // fast accesses
+
+    // these are `#[inline(always)]` because, after some testing, it turns out llvm's inlining-cost
+    // checker counts the `unreachable!()` branches, and that extra cost is enough to push
+    // `instr_fetch::<u16>` over the default inlining threshold (cost=270 vs threshold=250), which
+    // was nearly a ~30% slowdown
+    //
+    // an older version of this code had `unsafe fn read_le` / `unsafe fn write_le`, skipping the
+    // bounds checks, since that seemed to provide a performance gain, but it was only a gain
+    // because then the functions were small enough they happened to get inlined. with
+    // `#[inline(always)]`, the perfomance is essentially identical, because in the non-unsafe
+    // version, the branch is never taken so it's perfectly predicted, the compare reads values that
+    // were already computed for the address arithmetic, and the load doesn't wait for it
+
+    /// Performs a fast naturally-aligned load of `size_of::<T>()` bytes at `addr`. Produces a
+    /// load-misaligned exception if `addr` is not suitably aligned, and a load-access-fault
+    /// exception if any byte in `[addr, addr + size)` is not mapped and readable.
+    #[inline(always)] // see above
+    pub fn load<T: ReadWriteLe>(&self, addr: Addr) -> Result<T, Exception> {
+        const {
+            assert!(size_of::<T>() > 0);
+            assert!(size_of::<T>() <= MemRegion::ALIGN);
+        }
+
+        if !is_aligned::<T>(addr) {
+            cold_path();
+            return ex(ExceptionCode::LoadMisaligned, addr);
+        }
+        let Some(slice) = self.slice_starting_at_if(addr, WantMemPerm::Read) else {
+            cold_path();
+            return ex(ExceptionCode::LoadAccessFault, addr);
+        };
+
+        let Some(v) = T::read_le(slice) else {
+            // see the comment on `MemRegion::contains_addr`
+            unreachable!()
+        };
+        Ok(v)
+    }
+
+    /// Performs a fast naturally-aligned store of `size_of::<T>()` bytes at `addr`. Produces a
+    /// store/AMO-misaligned exception if `addr` is not suitably aligned, and a
+    /// store/AMO-access-fault exception if any byte in `[addr, addr + size)` is not mapped and
+    /// writable.
+    #[inline(always)] // see above
+    pub fn store<T: ReadWriteLe>(&mut self, addr: Addr, val: T) -> Result<(), Exception> {
+        const {
+            assert!(size_of::<T>() > 0);
+            assert!(size_of::<T>() <= MemRegion::ALIGN);
+        }
+
+        if !is_aligned::<T>(addr) {
+            cold_path();
+            return ex(ExceptionCode::StoreAmoMisaligned, addr);
+        }
+        let Some(slice) = self.slice_starting_at_mut_if(addr, WantMemPerm::Write) else {
+            cold_path();
+            return ex(ExceptionCode::StoreAmoAccessFault, addr);
+        };
+
+        if !val.write_le(slice) {
+            // see the comment on `MemRegion::contains_addr`
+            unreachable!()
+        }
+        Ok(())
+    }
+
+    /// Performs a fast naturally-aligned fetch of `size_of::<T>()` bytes at `addr`. Produces an
+    /// instruction-misaligned exception if `addr` is not suitably aligned, and an
+    /// instruction-access-fault exception if any byte in `[addr, addr + size)` is not mapped and
+    /// executable.
+    #[inline(always)] // see above
+    pub fn instr_fetch<T: ReadWriteLe>(&self, addr: Addr) -> Result<T, Exception> {
+        const {
+            assert!(size_of::<T>() > 0);
+            assert!(size_of::<T>() <= MemRegion::ALIGN);
+        }
+
+        if !is_aligned::<T>(addr) {
+            cold_path();
+            return ex(ExceptionCode::InstrMisaligned, addr);
+        }
+        let Some(slice) = self.slice_starting_at_if(addr, WantMemPerm::Execute) else {
+            cold_path();
+            return ex(ExceptionCode::InstrAccessFault, addr);
+        };
+
+        let Some(v) = T::read_le(slice) else {
+            // see the comment on `MemRegion::contains_addr`
+            unreachable!()
+        };
+        Ok(v)
+    }
+
+    // --------------------------------
+    // slow, general accesses
+
+    /// Whether every address in `[addr, addr + len)` is mapped and passes `allowed`. A zero-length
+    /// span always passes, and a span that wraps past `Addr::MAX` never passes even if every
+    /// address in it is mapped and accessible.
+    pub fn accessible(&self, addr: Addr, len: usize, allowed: WantMemPerm) -> bool {
         self.locate(addr, len, allowed).is_ok()
     }
 
     /// Like [`Memory::accessible`], but returns the faulting address if not accessible, and `None`
     /// if accessible.
-    pub fn faulting_addr(
-        &self,
-        addr: Addr,
-        len: usize,
-        allowed: fn(MemPerms) -> bool,
-    ) -> Option<Addr> {
+    pub fn faulting_addr(&self, addr: Addr, len: usize, allowed: WantMemPerm) -> Option<Addr> {
         self.locate(addr, len, allowed).err()
     }
 
+    /// Reads `len` bytes starting from `addr`. Produces a load-access-fault exception if any byte
+    /// in `[addr, addr + len)` is not mapped and readable, or if the span wraps past `Addr::MAX`; a
+    /// zero-sized read always succeeds.
+    ///
+    /// Quite a lot slower than the small fast-access methods, like [`Memory::load`].
     pub fn read_bytes(&self, addr: Addr, len: usize) -> Result<Cow<'_, [u8]>, Exception> {
         let mut chunks = self
-            .chunks(addr, len, MemPerms::readable)
+            .chunks(addr, len, WantMemPerm::Read)
             .map_err(|tval| Exception {
                 code: ExceptionCode::LoadAccessFault,
                 tval,
@@ -212,14 +366,20 @@ impl Memory {
         }
     }
 
+    /// Like [`read_bytes`], but reads into a buffer.
     pub fn read_bytes_into(&self, addr: Addr, buf: &mut [u8]) -> Result<(), Exception> {
-        self.read_into(addr, buf, MemPerms::readable)
+        self.read_into(addr, buf, WantMemPerm::Read)
             .map_err(|tval| Exception {
                 code: ExceptionCode::LoadAccessFault,
                 tval,
             })
     }
 
+    /// Writes `bytes.len()` bytes starting from `addr`. Produces a store/AMO-access-fault exception
+    /// if any byte in `[addr, addr + len)` is not mapped and writable, or if the span wraps past
+    /// `Addr::MAX`: a zero-sized write always succeeds.
+    ///
+    /// Quite a lot slower than the small fast-access methods, like [`Memory::store`].
     pub fn write_bytes(&mut self, addr: Addr, bytes: &[u8]) -> Result<(), Exception> {
         self.write_span(addr, bytes).map_err(|tval| Exception {
             code: ExceptionCode::StoreAmoAccessFault,
@@ -227,52 +387,51 @@ impl Memory {
         })
     }
 
-    pub fn load<T: ReadWriteLe>(&self, addr: Addr) -> Result<T, Exception> {
-        if !is_aligned::<T>(addr) {
-            return Err(Exception {
-                code: ExceptionCode::LoadMisaligned,
-                tval: addr,
-            });
+    // --------------------------------
+    // fast-access helpers
+
+    /// Calls [`MemRegion::slice_starting_at`] on the region in `regions` containing `addr`, if
+    /// there is one, or returns `None` if its permissions don't pass `allowed`.
+    fn slice_starting_at_if(&self, addr: Addr, allowed: WantMemPerm) -> Option<&[u8]> {
+        let i = self.last_not_higher(addr)?;
+        if allowed.satisfies(self.regions[i].perms()) {
+            self.regions[i].slice_starting_at(addr)
+        } else {
+            None
         }
-        let mut bytes = T::Bytes::default();
-        self.read_bytes_into(addr, bytes.as_mut())?;
-        Ok(T::from_le(bytes))
     }
 
-    pub fn store<T: ReadWriteLe>(&mut self, addr: Addr, val: T) -> Result<(), Exception> {
-        if !is_aligned::<T>(addr) {
-            return Err(Exception {
-                code: ExceptionCode::StoreAmoMisaligned,
-                tval: addr,
-            });
+    /// Calls [`MemRegion::slice_starting_at_mut`] on the region in `regions` containing `addr`, if
+    /// there is one, or returns `None` if its permissions don't pass `allowed`.
+    fn slice_starting_at_mut_if(&mut self, addr: Addr, allowed: WantMemPerm) -> Option<&mut [u8]> {
+        let i = self.last_not_higher(addr)?;
+        if allowed.satisfies(self.regions[i].perms()) {
+            self.regions[i].slice_starting_at_mut(addr)
+        } else {
+            None
         }
-        self.write_bytes(addr, val.to_le().as_ref())
     }
 
-    pub fn instr_fetch<T: ReadWriteLe>(&self, addr: Addr) -> Result<T, Exception> {
-        if !is_aligned::<T>(addr) {
-            return Err(Exception {
-                code: ExceptionCode::InstrMisaligned,
-                tval: addr,
-            });
-        }
-        let mut bytes = T::Bytes::default();
-        self.read_into(addr, bytes.as_mut(), MemPerms::executable)
-            .map_err(|tval| Exception {
-                code: ExceptionCode::InstrAccessFault,
-                tval,
-            })?;
-        Ok(T::from_le(bytes))
+    /// Returns the index of the last region in `regions` whose base is not greater than `addr`.
+    #[inline]
+    fn last_not_higher(&self, addr: Addr) -> Option<usize> {
+        self.regions
+            .partition_point(|r| r.base() <= addr)
+            .checked_sub(1)
+    }
+
+    // --------------------------------
+    // slow-access helpers
+
+    /// Returns the index of the region in `regions` containing `addr`.
+    fn find(&self, addr: Addr) -> Option<usize> {
+        let i = self.last_not_higher(addr)?;
+        self.regions[i].contains_addr(addr).then_some(i)
     }
 
     /// Returns the faulting address on failure, as per [`Memory::span`]. `buf` is not modified in
     /// that case.
-    fn read_into(
-        &self,
-        addr: Addr,
-        buf: &mut [u8],
-        allowed: fn(MemPerms) -> bool,
-    ) -> Result<(), Addr> {
+    fn read_into(&self, addr: Addr, buf: &mut [u8], allowed: WantMemPerm) -> Result<(), Addr> {
         let mut done = 0;
         for c in self.chunks(addr, buf.len(), allowed)? {
             buf[done..done + c.len()].copy_from_slice(c);
@@ -300,7 +459,7 @@ impl Memory {
         &self,
         addr: Addr,
         len: usize,
-        allowed: fn(MemPerms) -> bool,
+        allowed: WantMemPerm,
     ) -> Result<impl Iterator<Item = &[u8]>, Addr> {
         let (range, mut offset) = self.locate(addr, len, allowed)?;
         let mut remaining = len;
@@ -313,13 +472,13 @@ impl Memory {
         }))
     }
 
-    /// Requires all relevant regions to be [`MemPerms::writable`].
+    /// Requires all relevant regions to be [`WantMemPerm::Write`].
     fn chunks_mut(
         &mut self,
         addr: Addr,
         len: usize,
     ) -> Result<impl Iterator<Item = &mut [u8]>, Addr> {
-        let (range, mut offset) = self.locate(addr, len, MemPerms::writable)?;
+        let (range, mut offset) = self.locate(addr, len, WantMemPerm::Write)?;
         let mut remaining = len;
         Ok(self.regions[range].iter_mut().map(move |r| {
             let chunk = &mut r.data_mut()[offset..];
@@ -339,7 +498,7 @@ impl Memory {
         &self,
         addr: Addr,
         len: usize,
-        allowed: fn(MemPerms) -> bool,
+        allowed: WantMemPerm,
     ) -> Result<(Range<usize>, usize), Addr> {
         let Some(len) = NonZero::new(len) else {
             return Ok((0..0, 0));
@@ -347,15 +506,6 @@ impl Memory {
         let range = self.span(addr, len, allowed)?;
         let offset = usize::fit_from(addr - self.regions[range.start].base());
         Ok((range, offset))
-    }
-
-    /// Returns the index of the region in `regions` containing `addr`.
-    fn find(&self, addr: Addr) -> Option<usize> {
-        let i = self
-            .regions
-            .partition_point(|r| r.base() <= addr)
-            .checked_sub(1)?;
-        self.regions[i].contains_addr(addr).then_some(i)
     }
 
     /// Returns the range of contiguous regions in `regions` covering `addr..=addr + (len - 1)`.
@@ -368,7 +518,7 @@ impl Memory {
         &self,
         addr: Addr,
         len: NonZero<usize>,
-        allowed: fn(MemPerms) -> bool,
+        allowed: WantMemPerm,
     ) -> Result<Range<usize>, Addr> {
         // `None` if the span wraps past `Addr::MAX`
         let last = Addr::try_from(len.get() - 1)
@@ -382,7 +532,7 @@ impl Memory {
             let r = self
                 .regions
                 .get(end)
-                .filter(|r| r.contains_addr(next) && allowed(r.perms()))
+                .filter(|r| r.contains_addr(next) && allowed.satisfies(r.perms()))
                 .ok_or(next)?;
             end += 1;
             if last.is_some_and(|last| r.highest() >= last) {
@@ -446,10 +596,18 @@ mod tests {
     #[test]
     fn region_new_bounds() {
         assert!(MemRegion::new(0x1000, 0, R).is_none());
-        assert!(MemRegion::new(Addr::MAX, 2, R).is_none());
+        assert!(MemRegion::new(Addr::MAX - 7, 16, R).is_none());
 
-        let r = MemRegion::new(Addr::MAX, 1, R).expect("region should be valid");
+        let r = MemRegion::new(Addr::MAX - 7, 8, R).expect("region should be valid");
         assert_eq!(r.highest(), Addr::MAX);
+    }
+
+    #[test]
+    fn region_new_rejects_misaligned() {
+        assert!(MemRegion::new(0x1004, 8, R).is_none());
+        assert!(MemRegion::new(0x1000, 12, R).is_none());
+        assert!(MemRegion::new(0x1004, 12, R).is_none());
+        assert!(MemRegion::new(0x1000, 1, R).is_none());
     }
 
     #[test]
@@ -463,14 +621,14 @@ mod tests {
 
     #[test]
     fn region_overlaps() {
-        let r = region(0x1000, 16, R);
+        let r = region(0x1000, 32, R);
         for (base, len, expected) in [
             (0xff0, 16, false),  // adjacent, below
-            (0xff0, 17, true),   // shares the first byte
-            (0x1004, 4, true),   // contained
+            (0xff8, 16, true),   // shares the first 8 bytes
+            (0x1008, 8, true),   // contained
             (0xff0, 64, true),   // containing
-            (0x100f, 16, true),  // shares the last byte
-            (0x1010, 16, false), // adjacent, above
+            (0x1018, 16, true),  // shares the last 8 bytes
+            (0x1020, 16, false), // adjacent, above
         ] {
             let other = region(base, len, R);
             assert_eq!(r.overlaps(&other), expected, "{base:#x}, {len}");
@@ -480,18 +638,21 @@ mod tests {
 
     #[test]
     fn region_slices() {
-        let mut r = region(0x1000, 4, R);
+        let mut r = region(0x1000, 8, R);
         assert_eq!(r.slice_starting_at(0xfff), None);
-        assert_eq!(r.slice_starting_at(0x1000), Some(&[0, 1, 2, 3][..]));
-        assert_eq!(r.slice_starting_at(0x1003), Some(&[3][..]));
-        assert_eq!(r.slice_starting_at(0x1004), None);
+        assert_eq!(
+            r.slice_starting_at(0x1000),
+            Some(&[0, 1, 2, 3, 4, 5, 6, 7][..])
+        );
+        assert_eq!(r.slice_starting_at(0x1007), Some(&[7][..]));
+        assert_eq!(r.slice_starting_at(0x1008), None);
 
         assert!(r.slice_starting_at_mut(0xfff).is_none());
-        assert!(r.slice_starting_at_mut(0x1004).is_none());
-        r.slice_starting_at_mut(0x1002)
+        assert!(r.slice_starting_at_mut(0x1008).is_none());
+        r.slice_starting_at_mut(0x1006)
             .expect("address should be in region")
             .fill(0xaa);
-        assert_eq!(r.data(), [0, 1, 0xaa, 0xaa]);
+        assert_eq!(r.data(), [0, 1, 2, 3, 4, 5, 0xaa, 0xaa]);
     }
 
     #[test]
@@ -503,10 +664,10 @@ mod tests {
 
     #[test]
     fn memory_new_rejects_overlap() {
-        let regions = vec![region(0x100f, 16, R), region(0x1000, 16, R)];
+        let regions = vec![region(0x1008, 16, R), region(0x1000, 16, R)];
         let regions = Memory::new(regions).expect_err("regions should overlap");
         let bases: Vec<Addr> = regions.iter().map(MemRegion::base).collect();
-        assert_eq!(bases, [0x1000, 0x100f]);
+        assert_eq!(bases, [0x1000, 0x1008]);
     }
 
     // ------------------------------------------------------------------------
@@ -523,12 +684,12 @@ mod tests {
             (0x1000, 0x30), // across all regions
         ] {
             assert!(
-                mem.accessible(addr, len, MemPerms::readable),
+                mem.accessible(addr, len, WantMemPerm::Read),
                 "{addr:#x}, {len:#x}"
             );
         }
-        assert!(mem.accessible(0x1010, 16, MemPerms::writable));
-        assert!(mem.accessible(0x1020, 16, MemPerms::executable));
+        assert!(mem.accessible(0x1010, 16, WantMemPerm::Write));
+        assert!(mem.accessible(0x1020, 16, WantMemPerm::Execute));
     }
 
     #[test]
@@ -545,11 +706,11 @@ mod tests {
             (0x1000, usize::MAX),
         ] {
             assert!(
-                !mem.accessible(addr, len, MemPerms::readable),
+                !mem.accessible(addr, len, WantMemPerm::Read),
                 "{addr:#x}, {len:#x}"
             );
         }
-        assert!(!memory(&[]).accessible(0, 1, MemPerms::readable));
+        assert!(!memory(&[]).accessible(0, 1, WantMemPerm::Read));
     }
 
     #[test]
@@ -562,43 +723,43 @@ mod tests {
             (0x1018, 0x10), // unwritable first region
         ] {
             assert!(
-                mem.accessible(addr, len, MemPerms::readable),
+                mem.accessible(addr, len, WantMemPerm::Read),
                 "{addr:#x}, {len:#x}"
             );
             assert!(
-                !mem.accessible(addr, len, MemPerms::writable),
+                !mem.accessible(addr, len, WantMemPerm::Write),
                 "{addr:#x}, {len:#x}"
             );
         }
 
         let mem = memory(&[(0x1000, 16, X), (0x1010, 16, Rx)]);
-        assert!(mem.accessible(0x1008, 0x10, MemPerms::executable));
-        assert!(!mem.accessible(0x1008, 0x10, MemPerms::readable));
+        assert!(mem.accessible(0x1008, 0x10, WantMemPerm::Execute));
+        assert!(!mem.accessible(0x1008, 0x10, WantMemPerm::Read));
     }
 
     #[test]
     fn accessible_zero_length() {
         let mem = memory(&[(0x1000, 16, X)]);
         for addr in [0, 0x1000, Addr::MAX] {
-            for allowed in [MemPerms::readable, MemPerms::writable, MemPerms::executable] {
+            for allowed in [WantMemPerm::Read, WantMemPerm::Write, WantMemPerm::Execute] {
                 assert!(mem.accessible(addr, 0, allowed), "{addr:#x}");
             }
         }
-        assert!(memory(&[]).accessible(0, 0, MemPerms::readable));
+        assert!(memory(&[]).accessible(0, 0, WantMemPerm::Read));
     }
 
     #[test]
     fn accessible_end_of_address_space() {
         let base = Addr::MAX - 0xf;
         let mem = memory(&[(0, 16, Rw), (base, 16, Rw)]);
-        assert!(mem.accessible(base, 16, MemPerms::readable));
-        assert!(mem.accessible(Addr::MAX, 1, MemPerms::readable));
+        assert!(mem.accessible(base, 16, WantMemPerm::Read));
+        assert!(mem.accessible(Addr::MAX, 1, WantMemPerm::Read));
 
         // every address in these is mapped, but the spans wrap past `Addr::MAX`
-        assert!(!mem.accessible(Addr::MAX, 2, MemPerms::readable));
-        assert!(!mem.accessible(base, 32, MemPerms::readable));
+        assert!(!mem.accessible(Addr::MAX, 2, WantMemPerm::Read));
+        assert!(!mem.accessible(base, 32, WantMemPerm::Read));
 
-        assert!(!mem.accessible(base, usize::MAX, MemPerms::readable));
+        assert!(!mem.accessible(base, usize::MAX, WantMemPerm::Read));
     }
 
     // ------------------------------------------------------------------------
@@ -619,27 +780,31 @@ mod tests {
 
     #[test]
     fn reads_across_regions() {
-        let mem = memory(&[(0x1000, 4, R), (0x1004, 4, Rw), (0x1008, 4, Rx)]);
-        let expected = [2, 3, 4, 5, 6, 7, 8, 9];
+        let mem = memory(&[(0x1000, 8, R), (0x1008, 8, Rw), (0x1010, 8, Rx)]);
+        let expected = [6, 7, 8, 9, 0xa, 0xb, 0xc, 0xd, 0xe, 0xf, 0x10, 0x11];
 
-        let bytes = mem.read_bytes(0x1002, 8).expect("read should succeed");
+        let bytes = mem.read_bytes(0x1006, 12).expect("read should succeed");
         assert!(matches!(bytes, Cow::Owned(_)));
         assert_eq!(*bytes, expected);
 
-        let mut buf = [0; 8];
-        mem.read_bytes_into(0x1002, &mut buf)
+        let mut buf = [0; 12];
+        mem.read_bytes_into(0x1006, &mut buf)
             .expect("read should succeed");
         assert_eq!(buf, expected);
     }
 
     #[test]
     fn write_bytes_across_regions() {
-        let mut mem = memory(&[(0x1000, 4, Rw), (0x1004, 4, Rw), (0x1008, 4, Rw)]);
-        mem.write_bytes(0x1003, &[0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5])
+        let mut mem = memory(&[(0x1000, 8, Rw), (0x1008, 8, Rw), (0x1010, 8, Rw)]);
+        let bytes: Vec<u8> = (0xa0..0xaa).collect();
+        mem.write_bytes(0x1007, &bytes)
             .expect("write should succeed");
-        assert_eq!(mem.regions[0].data(), [0, 1, 2, 0xa0]);
-        assert_eq!(mem.regions[1].data(), [0xa1, 0xa2, 0xa3, 0xa4]);
-        assert_eq!(mem.regions[2].data(), [0xa5, 9, 0xa, 0xb]);
+        assert_eq!(mem.regions[0].data(), [0, 1, 2, 3, 4, 5, 6, 0xa0]);
+        assert_eq!(mem.regions[1].data(), &bytes[1..9]);
+        assert_eq!(
+            mem.regions[2].data(),
+            [0xa9, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17]
+        );
     }
 
     #[test]
@@ -687,23 +852,6 @@ mod tests {
         let msg = "fetch should succeed";
         assert_eq!(mem.instr_fetch::<u16>(0x1002).expect(msg), 0x0302);
         assert_eq!(mem.instr_fetch::<u32>(0x1010).expect(msg), 0x1312_1110);
-    }
-
-    #[test]
-    fn aligned_accesses_across_regions() {
-        let mut mem = memory(&[(0x1000, 6, Rw), (0x1006, 10, Rw)]);
-        let val = mem.load::<u64>(0x1000).expect("load should succeed");
-        assert_eq!(val, 0x0706_0504_0302_0100);
-        mem.store(0x1004, 0xa3a2_a1a0_u32)
-            .expect("store should succeed");
-        assert_eq!(mem.regions[0].data()[4..], [0xa0, 0xa1]);
-        assert_eq!(mem.regions[1].data()[..3], [0xa2, 0xa3, 8]);
-
-        let mem = memory(&[(0x1000, 6, X), (0x1006, 10, Rx)]);
-        let instr = mem
-            .instr_fetch::<u32>(0x1004)
-            .expect("fetch should succeed");
-        assert_eq!(instr, 0x0706_0504);
     }
 
     // ------------------------------------------------------------------------
@@ -758,40 +906,41 @@ mod tests {
 
     #[test]
     fn tval_is_first_inaccessible_address() {
-        // 0x1006 is the first non-writable address, 0x100a is the first unmapped address
-        let mut mem = memory(&[(0x1000, 6, Rw), (0x1006, 4, R)]);
-        assert_exception!(mem.load::<u32>(0x1008), LoadAccessFault, 0x100a);
-        assert_exception!(mem.store(0x1004, 0_u32), StoreAmoAccessFault, 0x1006);
-        assert_exception!(mem.read_bytes(0x1000, 16), LoadAccessFault, 0x100a);
-        assert_exception!(mem.read_bytes(0x1000, usize::MAX), LoadAccessFault, 0x100a);
+        // 0x1008 is the first non-writable address, 0x1010 is the first unmapped address
+        let mut mem = memory(&[(0x1000, 8, Rw), (0x1008, 8, R)]);
+        assert_exception!(mem.read_bytes(0x100c, 8), LoadAccessFault, 0x1010);
+        assert_exception!(mem.read_bytes(0x1000, 32), LoadAccessFault, 0x1010);
+        assert_exception!(mem.read_bytes(0x1000, usize::MAX), LoadAccessFault, 0x1010);
         assert_exception!(
-            mem.write_bytes(0x1002, &[0; 16]),
+            mem.write_bytes(0x1004, &[0; 8]),
             StoreAmoAccessFault,
-            0x1006
+            0x1008
         );
-
-        let mem = memory(&[(0x1000, 6, X), (0x1006, 4, R)]);
-        assert_exception!(mem.instr_fetch::<u32>(0x1004), InstrAccessFault, 0x1006);
+        assert_exception!(
+            mem.write_bytes(0x1002, &[0; 32]),
+            StoreAmoAccessFault,
+            0x1008
+        );
     }
 
     #[test]
     fn failed_accesses_have_no_side_effects() {
-        let mut mem = memory(&[(0x1000, 4, Rw), (0x1004, 4, R)]);
+        let mut mem = memory(&[(0x1000, 8, Rw), (0x1008, 8, R)]);
         assert_exception!(
-            mem.write_bytes(0x1002, &[0xff; 4]),
+            mem.write_bytes(0x1004, &[0xff; 8]),
             StoreAmoAccessFault,
-            0x1004
+            0x1008
         );
-        assert_eq!(mem.regions[0].data(), [0, 1, 2, 3]);
-        assert_eq!(mem.regions[1].data(), [4, 5, 6, 7]);
+        assert_eq!(mem.regions[0].data(), [0, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(mem.regions[1].data(), [8, 9, 0xa, 0xb, 0xc, 0xd, 0xe, 0xf]);
 
-        let mut buf = [0xaa; 16];
+        let mut buf = [0xaa; 32];
         assert_exception!(
             mem.read_bytes_into(0x1000, &mut buf),
             LoadAccessFault,
-            0x1008
+            0x1010
         );
-        assert_eq!(buf, [0xaa; 16]);
+        assert_eq!(buf, [0xaa; 32]);
     }
 
     #[test]

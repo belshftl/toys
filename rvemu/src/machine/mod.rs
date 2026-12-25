@@ -13,7 +13,7 @@ use std::borrow::Cow;
 use crate::instr::RegNo;
 use cpu::{Cpu, CpuFeatures};
 use exceptions::Exception;
-use memory::{Addr, MemPerms, Memory, ReadWriteLe};
+use memory::{Addr, Memory, ReadWriteLe, WantMemPerm};
 
 /// A [`Cpu`] and [`Memory`], paired together.
 #[derive(Debug)]
@@ -67,8 +67,23 @@ impl Machine {
         self.cpu.step(&mut self.mem)
     }
 
+    /// See [`Memory::load`].
+    pub fn load<T: ReadWriteLe>(&self, addr: Addr) -> Result<T, Exception> {
+        self.mem.load(addr)
+    }
+
+    /// See [`Memory::store`].
+    pub fn store<T: ReadWriteLe>(&mut self, addr: Addr, val: T) -> Result<(), Exception> {
+        self.mem.store(addr, val)
+    }
+
+    /// See [`Memory::instr_fetch`].
+    pub fn instr_fetch<T: ReadWriteLe>(&self, addr: Addr) -> Result<T, Exception> {
+        self.mem.instr_fetch(addr)
+    }
+
     /// See [`Memory::accessible`].
-    pub fn accessible(&self, addr: Addr, len: usize, allowed: fn(MemPerms) -> bool) -> bool {
+    pub fn accessible(&self, addr: Addr, len: usize, allowed: WantMemPerm) -> bool {
         self.mem.accessible(addr, len, allowed)
     }
 
@@ -85,20 +100,5 @@ impl Machine {
     /// See [`Memory::write_bytes`].
     pub fn write_bytes(&mut self, addr: Addr, bytes: &[u8]) -> Result<(), Exception> {
         self.mem.write_bytes(addr, bytes)
-    }
-
-    /// See [`Memory::load`].
-    pub fn load<T: ReadWriteLe>(&self, addr: Addr) -> Result<T, Exception> {
-        self.mem.load(addr)
-    }
-
-    /// See [`Memory::store`].
-    pub fn store<T: ReadWriteLe>(&mut self, addr: Addr, val: T) -> Result<(), Exception> {
-        self.mem.store(addr, val)
-    }
-
-    /// See [`Memory::instr_fetch`].
-    pub fn instr_fetch<T: ReadWriteLe>(&self, addr: Addr) -> Result<T, Exception> {
-        self.mem.instr_fetch(addr)
     }
 }

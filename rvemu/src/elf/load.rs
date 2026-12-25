@@ -116,7 +116,7 @@ pub fn load_executable(elf: &[u8]) -> Result<Machine, LoadExecutableError> {
             _ => unreachable!(),
         };
         let Some(mut region) = MemRegion::new(base, len, perms) else {
-            // len is nonzero and base + (len - 1) is highest
+            // len is nonzero, base and len are page-aligned, and base + (len - 1) is highest
             unreachable!();
         };
         let off = usize::fit_from(seg.addr - base);
@@ -140,6 +140,7 @@ pub fn load_executable(elf: &[u8]) -> Result<Machine, LoadExecutableError> {
 mod tests {
     use super::*;
     use crate::elf::test_image::{Image, PF_R, PF_W, PF_X};
+    use crate::machine::memory::WantMemPerm;
 
     fn load(img: &Image) -> Result<Machine, LoadExecutableError> {
         load_executable(&img.bytes())
@@ -164,21 +165,21 @@ mod tests {
         assert!(got[8..].iter().all(|&b| b == 0));
 
         // perms
-        assert!(m.accessible(0x1_0000, 0x1000, MemPerms::executable));
-        assert!(!m.accessible(0x1_0000, 0x1000, MemPerms::writable));
-        assert!(m.accessible(0x1_1000, 0x1000, MemPerms::readable));
-        assert!(!m.accessible(0x1_1000, 1, MemPerms::executable));
-        assert!(!m.accessible(0x1_1000, 1, MemPerms::writable));
-        assert!(m.accessible(0x2_0000, 0x1000, MemPerms::writable));
-        assert!(!m.accessible(0x2_0000, 1, MemPerms::executable));
+        assert!(m.accessible(0x1_0000, 0x1000, WantMemPerm::Execute));
+        assert!(!m.accessible(0x1_0000, 0x1000, WantMemPerm::Write));
+        assert!(m.accessible(0x1_1000, 0x1000, WantMemPerm::Read));
+        assert!(!m.accessible(0x1_1000, 1, WantMemPerm::Execute));
+        assert!(!m.accessible(0x1_1000, 1, WantMemPerm::Write));
+        assert!(m.accessible(0x2_0000, 0x1000, WantMemPerm::Write));
+        assert!(!m.accessible(0x2_0000, 1, WantMemPerm::Execute));
 
         // past the rounded-up-to pages should be inaccessible
-        assert!(!m.accessible(0x1_2000, 1, MemPerms::readable));
-        assert!(!m.accessible(0x2_1000, 1, MemPerms::readable));
-        assert!(!m.accessible(0x1_ffff, 1, MemPerms::readable));
+        assert!(!m.accessible(0x1_2000, 1, WantMemPerm::Read));
+        assert!(!m.accessible(0x2_1000, 1, WantMemPerm::Read));
+        assert!(!m.accessible(0x1_ffff, 1, WantMemPerm::Read));
 
         // no-perms segment is left unmapped
-        assert!(!m.accessible(0x3_0000, 1, MemPerms::readable));
+        assert!(!m.accessible(0x3_0000, 1, WantMemPerm::Read));
     }
 
     #[test]
@@ -295,7 +296,7 @@ mod tests {
         let m = load(&img).expect("executable should be valid");
         let got = m.read_bytes(u64::MAX - 3, 4).expect("should be readable");
         assert_eq!(&*got, &[0, 0, 1, 2]);
-        assert!(m.accessible(u64::MAX - 0xfff, 0x1000, MemPerms::readable));
+        assert!(m.accessible(u64::MAX - 0xfff, 0x1000, WantMemPerm::Read));
     }
 
     #[test]

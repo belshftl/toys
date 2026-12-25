@@ -23,7 +23,7 @@ use rvemu::decode::fmt::fmt;
 use rvemu::elf::load::load_executable;
 use rvemu::instr::RegNo;
 use rvemu::machine::exceptions::{Exception, ExceptionCode};
-use rvemu::machine::memory::MemPerms;
+use rvemu::machine::memory::WantMemPerm;
 use rvemu::machine::{Machine, Reg};
 use rvemu::uint::fit::FitFrom;
 use rvemu::uint::trunc::TruncFrom;
@@ -123,7 +123,7 @@ fn ecall(io: &mut Option<Stdio>, ma: &mut Machine) -> Result<EcallResult, Except
             let Ok(count) = usize::try_from(count) else {
                 return ret(ma, EFAULT);
             };
-            if !ma.accessible(buf, count, MemPerms::writable) {
+            if !ma.accessible(buf, count, WantMemPerm::Write) {
                 return ret(ma, EFAULT);
             }
             let Some(io) = io else {
@@ -157,7 +157,7 @@ fn ecall(io: &mut Option<Stdio>, ma: &mut Machine) -> Result<EcallResult, Except
             let Ok(count) = usize::try_from(count) else {
                 return ret(ma, EFAULT);
             };
-            if !ma.accessible(buf, count, MemPerms::readable) {
+            if !ma.accessible(buf, count, WantMemPerm::Read) {
                 return ret(ma, EFAULT);
             }
             let Ok(w) = ma.read_bytes(buf, count.min(MAX_RW_COUNT)) else {

@@ -1,3 +1,4 @@
 /fuzz/artifacts/
 /fuzz/target/
 /target/
+/profile.json.gz

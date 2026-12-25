@@ -5,7 +5,7 @@
 
 use super::Reg;
 use super::exceptions::{Exception, ExceptionCode};
-use super::memory::{Addr, MemPerms, Memory, ReadWriteLe, is_aligned};
+use super::memory::{Addr, Memory, ReadWriteLe, is_aligned};
 use crate::decode::decoder;
 use crate::instr::{Imm, Instr, RegNo};
 use crate::uint::fit::FitFrom;
@@ -628,12 +628,6 @@ impl Cpu {
             return Err(Exception {
                 code: ExceptionCode::StoreAmoMisaligned,
                 tval: addr,
-            });
-        }
-        if let Some(tval) = mem.faulting_addr(addr, size_of::<T>(), MemPerms::writable) {
-            return Err(Exception {
-                code: ExceptionCode::StoreAmoAccessFault,
-                tval,
             });
         }
 
